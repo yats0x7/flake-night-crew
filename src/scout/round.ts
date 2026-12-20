@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import {
@@ -6,6 +5,7 @@ import {
 } from '@future-agi/omega-core';
 import type { AgentWorkflowCheckpoint } from '@future-agi/omega-core';
 import { readJson, writeJson } from '../files.ts';
+import { git } from '../git.ts';
 import type { NightLog } from '../log.ts';
 import { BATCH_SIZE, classifyCommit, openResults, runIdFor } from './results.ts';
 import { runSuite } from './run-suite.ts';
@@ -27,7 +27,7 @@ export function roundCheckpoint(dir: string, batch: number): AgentWorkflowCheckp
 }
 
 export function currentCommit(target: string): string {
-  return execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: target, encoding: 'utf8' }).trim();
+  return git(target, 'rev-parse', '--verify', 'HEAD').trim();
 }
 
 type QueuedFlake = { commit: string; testId: string; status: 'open'; attempts: number };

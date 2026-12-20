@@ -1,7 +1,8 @@
 import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { readJson } from './files.ts';
 import { createNightLog, startHeartbeat } from './log.ts';
 import { acquireNightLock, openNight, saveNight } from './night-state.ts';
 import { currentCommit, roundCheckpoint, scoutRound } from './scout/round.ts';
@@ -12,9 +13,25 @@ export function parseNightArgs(args: string[]) {
   const { values } = parseArgs({ args, options: { target: { type: 'string' }, hours: { type: 'string' } } });
   const hours = Number(values.hours ?? 7);
   if (!values.target || !Number.isFinite(hours * 3_600_000) || hours <= 0) {
-    throw new Error('Usage: npm run night -- --target <git repo> [--hours <positive number>]');
+    throw new Error('Usage: npm run night -- --target <target name> [--hours <positive number>]');
+  }
+  if (!/^[a-z0-9-]+$/.test(values.target)) {
+    throw new Error('Invalid target name: use only lowercase letters, digits, and hyphens');
   }
   return { target: values.target, hours };
+}
+
+const projectRoot = fileURLToPath(new URL('../', import.meta.url));
+function configuredTarget(name: string): string {
+  const targets = readJson<{ targets?: Record<string, unknown> }>(join(projectRoot, 'night.config.json'))?.targets;
+  if (!targets || !Object.hasOwn(targets, name)) {
+    throw new Error(`Unknown target "${name}"; add it to night.config.json`);
+  }
+  const path = targets[name];
+  if (typeof path !== 'string' || !path || isAbsolute(path)) {
+    throw new Error(`Target "${name}" in night.config.json must have a relative repository path`);
+  }
+  return resolve(projectRoot, path);
 }
 
 type NightOptions = {
@@ -71,7 +88,8 @@ export async function runNight({ target, hours, root = resolve('runs'), command,
 
 if (fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? '')) {
   try {
-    await runNight(parseNightArgs(process.argv.slice(2)));
+    const { target, hours } = parseNightArgs(process.argv.slice(2));
+    await runNight({ target: configuredTarget(target), hours });
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

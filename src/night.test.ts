@@ -1,10 +1,11 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { readJson, readText } from './files.ts';
+import { git } from './git.ts';
 import { acquireNightLock, openNight, saveNight } from './night-state.ts';
 import { parseNightArgs, runNight } from './night.ts';
 import { openResults } from './scout/results.ts';
@@ -33,21 +34,24 @@ process.exitCode = status === 'failed' ? 1 : 0;
 `;
 
 function fakeTarget(dir: string) {
-  const target = join(dir, 'target');
+  const target = join(dir, 'night-shop');
   const entry = join(target, 'node_modules/vitest/vitest.mjs');
   mkdirSync(dirname(entry), { recursive: true });
   writeFileSync(entry, vitestFake);
-  execFileSync('git', ['init', '-q'], { cwd: target });
-  execFileSync('git', ['-c', 'user.name=Scout tests', '-c', 'user.email=scout@example.test',
-    'commit', '-qm', 'Empty fixture', '--allow-empty', '--no-gpg-sign'], { cwd: target });
+  git(target, 'init', '-q');
+  git(target, '-c', 'user.name=Scout tests', '-c', 'user.email=scout@example.test',
+    'commit', '-qm', 'Empty fixture', '--allow-empty', '--no-gpg-sign');
   return target;
 }
 
 const lines = (path: string) => (readText(path) ?? '').split('\n').filter(Boolean);
 
 it('validates CLI hours and target, with a seven-hour default', () => {
-  expect(parseNightArgs(['--target', '../night-shop'])).toEqual({ target: '../night-shop', hours: 7 });
-  expect(parseNightArgs(['--target', 'project', '--hours', '0.1'])).toEqual({ target: 'project', hours: 0.1 });
+  expect(parseNightArgs(['--target', 'night-shop'])).toEqual({ target: 'night-shop', hours: 7 });
+  expect(parseNightArgs(['--target', 'project-2', '--hours', '0.1'])).toEqual({ target: 'project-2', hours: 0.1 });
+  for (const target of ['../night-shop', '/tmp/night-shop', 'Night-Shop', 'night_shop', 'night-shop\n']) {
+    expect(() => parseNightArgs(['--target', target])).toThrow('Invalid target name');
+  }
   for (const hours of ['-1', '0', '1e308', 'Infinity', 'unknown']) {
     expect(() => parseNightArgs(['--target', 'project', `--hours=${hours}`])).toThrow('Usage:');
   }
@@ -104,9 +108,28 @@ it('expires a night, persists partial stats, and never repeats a completed batch
   expect(lines(join(target, 'suite-started'))).toHaveLength(10);
 });
 
-function startCli(dir: string, target: string) {
+it('rejects unknown CLI target names, including inherited object properties', () => {
   const entry = fileURLToPath(new URL('./night.ts', import.meta.url));
-  const child = spawn(process.execPath, [entry, '--target', target, '--hours', '0.1'], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
+  for (const name of ['missing-target', 'constructor']) {
+    const result = spawnSync(process.execPath, [entry, '--target', name], { cwd: dir, encoding: 'utf8' });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`Unknown target "${name}"; add it to night.config.json`);
+  }
+});
+
+function fixtureCli(dir: string): string {
+  const project = join(dir, 'project');
+  mkdirSync(project);
+  for (const name of ['src', 'package.json', 'night.config.json']) {
+    cpSync(new URL(`../${name}`, import.meta.url), join(project, name), { recursive: true });
+  }
+  symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(project, 'node_modules'), 'dir');
+  return join(project, 'src/night.ts');
+}
+
+function startCli(dir: string, entry: string) {
+  const child = spawn(process.execPath, [entry, '--target', 'night-shop', '--hours', '0.1'], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done, reject) => {
@@ -121,7 +144,8 @@ it('resumes the CLI after SIGKILL mid-batch without repeating a completed slot',
   writeFileSync(join(target, 'hold-second'), '');
   const starts = join(target, 'suite-started');
   const finishes = join(target, 'suite-finished');
-  const children = [startCli(dir, target)];
+  const entry = fixtureCli(dir);
+  const children = [startCli(dir, entry)];
   const [first] = children;
   let night: string | undefined;
   try {
@@ -133,7 +157,7 @@ it('resumes the CLI after SIGKILL mid-batch without repeating a completed slot',
     expect(first.child.kill('SIGKILL')).toBe(true);
     expect(await first.exited).toEqual({ code: null, signal: 'SIGKILL' });
 
-    const second = startCli(dir, target);
+    const second = startCli(dir, entry);
     children.push(second);
     await expect.poll(() => lines(starts).length, { timeout: 8_000 }).toBeGreaterThanOrEqual(12);
     const orphan = lines(starts)[1];

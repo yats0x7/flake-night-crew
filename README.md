@@ -20,6 +20,14 @@ npm test
 npm run test:coverage
 ```
 
+To scout a repository, select a target name from `night.config.json`, for example:
+
+```sh
+npm run night -- --target night-shop --hours 1
+```
+
+Target names use lowercase letters, digits, and hyphens. The configured paths are relative to this project's root, not to the directory from which you launch the CLI.
+
 Coverage is written to `coverage/lcov.info`. The step 0 experiments live in a separate package. To typecheck them and repeat the stock race proof:
 
 ```sh

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { fork, spawnSync } from 'node:child_process';
+import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AgentWorkflowRunner, defineWorkflow, inputStep, OmegaRuntime, outputStep, tool, ToolRegistry, toolStep,
@@ -61,23 +61,20 @@ function inside(root: string, path: string): boolean {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function artifactDir(arg: string | undefined): string {
-  assert(arg, 'An artifact directory is required');
-  const path = resolve(arg);
+function artifactDir(): string {
   const message = 'Artifact directory must be inside checks/.artifacts';
-  assert(inside(artifacts, path), message);
-  const canonical = realpathSync(path);
+  const canonical = realpathSync(process.cwd());
   const checks = realpathSync(fileURLToPath(new URL('.', import.meta.url)));
   assert(inside(join(checks, '.artifacts'), canonical), message);
   return canonical;
 }
 
-const [, , mode, arg] = process.argv;
+const [, , mode] = process.argv;
 if (mode === '--crash') {
-  await runner(artifactDir(arg), true).run(workflow, { input: {} });
+  await runner(artifactDir(), true).run(workflow, { input: {} });
   throw new Error('Crash child unexpectedly completed');
 } else if (mode === '--resume') {
-  const dir = artifactDir(arg);
+  const dir = artifactDir();
   const checkpoint = load(dir);
   const result = await runner(dir, false).resume(workflow, { input: checkpoint.state.input }, { checkpoint });
   console.log(`Resumed: ${result.status}; output=${JSON.stringify(result.output)}`);
@@ -86,7 +83,7 @@ if (mode === '--crash') {
   mkdirSync(artifacts, { recursive: true });
   const output = mkdtempSync(join(artifacts, 'omega-'));
   console.log(`Omega evidence: ${output}`);
-  const child = fork(here, ['--crash', output]);
+  const child = fork(here, ['--crash'], { cwd: output });
   const exited = once(child, 'exit');
   try {
     const [marker] = await Promise.race([
@@ -109,9 +106,9 @@ if (mode === '--crash') {
   assert.deepEqual(saved.nextNodeIds, ['step2']);
   assert.deepEqual(entries(output), ['step1', 'step2']);
   writeFileSync(join(output, 'before-resume.json'), JSON.stringify(saved));
-  const resumed = spawnSync(process.execPath, [here, '--resume', output], { stdio: 'inherit', timeout: 30_000 });
-  if (resumed.error) throw resumed.error;
-  assert.equal(resumed.status, 0, `Resume child exited: ${resumed.status}/${resumed.signal}`);
+  const resumed = fork(here, ['--resume'], { cwd: output, stdio: 'inherit', signal: AbortSignal.timeout(30_000) });
+  const [code, signal] = await once(resumed, 'exit');
+  assert.equal(code, 0, `Resume child exited: ${code}/${signal}`);
   const calls = entries(output);
   console.log(`Tool entries: ${calls.join(', ')}`);
   assert.deepEqual(calls, ['step1', 'step2', 'step2', 'step3']);

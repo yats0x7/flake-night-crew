@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { accessSync, constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { git, systemPath } from '../src/git.ts';
 
-const fixedPath = '/usr/bin:/bin:/usr/sbin:/sbin';
 function executable(name: string, path: string): string {
   for (const dir of path.split(delimiter).filter(isAbsolute)) {
     const file = join(dir, name);
@@ -17,8 +17,7 @@ function executable(name: string, path: string): string {
   }
   throw new Error(`Cannot find executable: ${name}`);
 }
-const gitPath = executable('git', fixedPath);
-const tirionPath = executable('tirion', process.env.PATH ?? fixedPath);
+const tirionPath = executable('tirion', process.env.PATH ?? systemPath);
 
 const artifacts = new URL('.artifacts/', import.meta.url);
 mkdirSync(artifacts, { recursive: true });
@@ -26,7 +25,6 @@ const dir = mkdtempSync(new URL('tirion-', artifacts).pathname);
 console.log(`Tirion evidence: ${dir}`);
 const repo = join(dir, 'repo');
 const worktree = join(dir, 'worktree');
-const git = (cwd: string, ...args: string[]) => execFileSync(gitPath, args, { cwd, encoding: 'utf8', env: { ...process.env, PATH: fixedPath } });
 mkdirSync(repo);
 git(repo, 'init', '-q');
 copyFileSync(new URL('fixtures/tirion-line.txt', import.meta.url), join(repo, 'line.txt'));
@@ -38,7 +36,7 @@ git(repo, 'worktree', 'add', '--detach', worktree, base);
 assert.equal(git(worktree, 'status', '--porcelain'), '');
 
 const secretNames = ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'];
-const env: NodeJS.ProcessEnv = { PATH: fixedPath };
+const env: NodeJS.ProcessEnv = { PATH: systemPath };
 for (const name of ['HOME', 'TMPDIR', 'USER', 'LOGNAME', 'TIRION_HOME', ...secretNames]) {
   if (process.env[name]) env[name] = process.env[name];
 }
