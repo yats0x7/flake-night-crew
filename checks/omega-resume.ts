@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AgentWorkflowRunner, defineWorkflow, inputStep, OmegaRuntime, outputStep, tool, ToolRegistry, toolStep,
@@ -55,19 +55,36 @@ function load(dir: string): AgentWorkflowCheckpoint {
 }
 const entries = (dir: string) => readFileSync(join(dir, 'entries.log'), 'utf8').trimEnd().split('\n');
 
-const [, , mode, dir] = process.argv;
+const artifacts = fileURLToPath(new URL('.artifacts/', import.meta.url));
+function inside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function artifactDir(arg: string | undefined): string {
+  assert(arg, 'An artifact directory is required');
+  const path = resolve(arg);
+  const message = 'Artifact directory must be inside checks/.artifacts';
+  assert(inside(artifacts, path), message);
+  const canonical = realpathSync(path);
+  const checks = realpathSync(fileURLToPath(new URL('.', import.meta.url)));
+  assert(inside(join(checks, '.artifacts'), canonical), message);
+  return canonical;
+}
+
+const [, , mode, arg] = process.argv;
 if (mode === '--crash') {
-  await runner(dir, true).run(workflow, { input: {} });
+  await runner(artifactDir(arg), true).run(workflow, { input: {} });
   throw new Error('Crash child unexpectedly completed');
 } else if (mode === '--resume') {
+  const dir = artifactDir(arg);
   const checkpoint = load(dir);
   const result = await runner(dir, false).resume(workflow, { input: checkpoint.state.input }, { checkpoint });
   console.log(`Resumed: ${result.status}; output=${JSON.stringify(result.output)}`);
   assert.equal(result.status, 'succeeded');
 } else {
-  const artifacts = new URL('.artifacts/', import.meta.url);
   mkdirSync(artifacts, { recursive: true });
-  const output = mkdtempSync(fileURLToPath(new URL('omega-', artifacts)));
+  const output = mkdtempSync(join(artifacts, 'omega-'));
   console.log(`Omega evidence: ${output}`);
   const child = fork(here, ['--crash', output]);
   const exited = once(child, 'exit');

@@ -1,0 +1,165 @@
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { readJson, readText } from './files.ts';
+import { acquireNightLock, openNight, saveNight } from './night-state.ts';
+import { parseNightArgs, runNight } from './night.ts';
+import { openResults } from './scout/results.ts';
+import { roundCheckpoint, scoutRound } from './scout/round.ts';
+import { cleanSuite } from './scout/run-suite.ts';
+
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'scout-night-')); });
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+const vitestFake = `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+const log = 'suite-started';
+const number = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\\n').length + 1 : 1;
+appendFileSync(log, process.pid + '\\n');
+if (number === 2 && existsSync('hold-second')) await new Promise(r => setTimeout(r, 30_000));
+await new Promise(r => setTimeout(r, number === 12 ? 400 : 25));
+const report = process.argv.find(arg => arg.startsWith('--outputFile=')).slice(13);
+const name = process.cwd() + '/test.ts';
+const status = number === 1 ? 'failed' : 'passed';
+const error = status === 'failed' ? { name: 'AssertionError', message: 'bad', assertion: 'expect(a).toBe(b)' } : undefined;
+writeFileSync(report, JSON.stringify({ numTotalTests: 1, testResults: [{ name, status, assertionResults: [{ status }] }] }));
+writeFileSync(process.env.SCOUT_EVIDENCE, JSON.stringify({ invalid: false, modules: [{ name, project: '', tests: [{ title: 'order', error }] }] }));
+appendFileSync('suite-finished', number + '\\n');
+process.exitCode = status === 'failed' ? 1 : 0;
+`;
+
+function fakeTarget(dir: string) {
+  const target = join(dir, 'target');
+  const entry = join(target, 'node_modules/vitest/vitest.mjs');
+  mkdirSync(dirname(entry), { recursive: true });
+  writeFileSync(entry, vitestFake);
+  execFileSync('git', ['init', '-q'], { cwd: target });
+  execFileSync('git', ['-c', 'user.name=Scout tests', '-c', 'user.email=scout@example.test',
+    'commit', '-qm', 'Empty fixture', '--allow-empty', '--no-gpg-sign'], { cwd: target });
+  return target;
+}
+
+const lines = (path: string) => (readText(path) ?? '').split('\n').filter(Boolean);
+
+it('validates CLI hours and target, with a seven-hour default', () => {
+  expect(parseNightArgs(['--target', '../night-shop'])).toEqual({ target: '../night-shop', hours: 7 });
+  expect(parseNightArgs(['--target', 'project', '--hours', '0.1'])).toEqual({ target: 'project', hours: 0.1 });
+  for (const hours of ['-1', '0', '1e308', 'Infinity', 'unknown']) {
+    expect(() => parseNightArgs(['--target', 'project', `--hours=${hours}`])).toThrow('Usage:');
+  }
+  expect(() => parseNightArgs([])).toThrow('Usage:');
+});
+
+it('refuses concurrent locks, ignores a dead PID and releases its own lock', () => {
+  const live = join(dir, `night-${process.ppid}.lock`);
+  writeFileSync(live, `${process.ppid}\n`);
+  expect(() => acquireNightLock(dir)).toThrow('Night already running');
+  const own = join(dir, `night-${process.pid}.lock`);
+  expect(existsSync(own)).toBe(false);
+  rmSync(live);
+  const stale = join(dir, 'night-2147483647.lock');
+  writeFileSync(stale, '2147483647\n');
+  const release = acquireNightLock(dir);
+  expect(existsSync(stale)).toBe(false);
+  expect(() => acquireNightLock(dir)).toThrow();
+  release();
+  expect(existsSync(own)).toBe(false);
+});
+
+it('resumes the newest unfinished night without resetting the deadline', () => {
+  const older = openNight(dir, 'target', 1, 1000);
+  saveNight(older.dir, { ...older.state, finished: true });
+  const newer = openNight(dir, 'target', 2, 2000);
+  saveNight(older.dir, older.state);
+  expect(openNight(dir, 'target', 7, 3000)).toEqual({ ...newer, resumed: true });
+  expect(() => openNight(dir, 'other', 7, 3000)).toThrow('Unfinished night targets target');
+});
+
+it('expires a night, persists partial stats, and never repeats a completed batch', async () => {
+  const target = fakeTarget(dir);
+  const root = join(dir, 'runs');
+  let tick = 0;
+  const night = await runNight({ target, root, hours: 1, now: () => ++tick < 6 ? 1000 : 3_601_000 });
+  expect(readJson(join(night, 'night.json'))).toMatchObject({ finished: true });
+  expect(openResults(night).all().length).toBeLessThan(10);
+  const log = () => {};
+  const options = { target, dir: night, batch: 1, log, stopping: () => false };
+  expect(await scoutRound(options)).toBe(true);
+  expect(await scoutRound(options)).toBe(true);
+  expect(roundCheckpoint(night, 2)).toBeUndefined();
+  expect(openResults(night).all()).toHaveLength(10);
+  expect(lines(join(target, 'suite-started'))).toHaveLength(10);
+  expect(readJson(join(night, 'stats.json'))).toMatchObject({
+    tests: { 'test.ts > order': { label: 'flaky', failures: 1, runs: 10 } },
+  });
+
+  const state = readJson<Parameters<typeof saveNight>[1]>(join(night, 'night.json'))!;
+  saveNight(night, { ...state, finished: false });
+  expect(await runNight({ target, root, hours: 7, now: () => 3_601_000 })).toBe(night);
+  expect(readJson(join(night, 'night.json'))).toMatchObject({ batch: 2, finished: true, endAt: state.endAt });
+  expect(lines(join(target, 'suite-started'))).toHaveLength(10);
+});
+
+function startCli(dir: string, target: string) {
+  const entry = fileURLToPath(new URL('./night.ts', import.meta.url));
+  const child = spawn(process.execPath, [entry, '--target', target, '--hours', '0.1'], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => done({ code, signal }));
+  });
+  return { child, exited, stderr: () => stderr };
+}
+
+it('resumes the CLI after SIGKILL mid-batch without repeating a completed slot', async () => {
+  const target = fakeTarget(dir);
+  writeFileSync(join(target, 'hold-second'), '');
+  const starts = join(target, 'suite-started');
+  const finishes = join(target, 'suite-finished');
+  const children = [startCli(dir, target)];
+  const [first] = children;
+  let night: string | undefined;
+  try {
+    await expect.poll(() => lines(starts).length, { timeout: 6_000 }).toBe(2);
+    const root = join(dir, 'runs');
+    night = join(root, readdirSync(root, { withFileTypes: true }).find((entry) => entry.isDirectory())!.name);
+    expect(openResults(night).all().map((run) => run.runId)).toEqual(['b1-r1']);
+    expect(roundCheckpoint(night, 1)?.nextNodeIds).toEqual(['run_batch']);
+    expect(first.child.kill('SIGKILL')).toBe(true);
+    expect(await first.exited).toEqual({ code: null, signal: 'SIGKILL' });
+
+    const second = startCli(dir, target);
+    children.push(second);
+    await expect.poll(() => lines(starts).length, { timeout: 8_000 }).toBeGreaterThanOrEqual(12);
+    const orphan = lines(starts)[1];
+    const ps = spawnSync('ps', ['-p', orphan, '-o', 'stat='], { encoding: 'utf8' });
+    expect(ps.error).toBeUndefined();
+    expect(ps.stdout.trim()).toMatch(/^(?:$|Z)/);
+    expect(second.child.kill('SIGTERM')).toBe(true);
+    expect(await second.exited, second.stderr()).toEqual({ code: 0, signal: null });
+    const ids = openResults(night).all().map((run) => run.runId);
+    expect(ids.slice(0, 10)).toEqual(Array.from({ length: 10 }, (_, i) => `b1-r${i + 1}`));
+    const rawIds = lines(join(night, 'results.jsonl')).map((line) => JSON.parse(line).runId);
+    expect(rawIds).toEqual(ids);
+    expect(new Set(rawIds).size).toBe(rawIds.length);
+    expect(lines(starts)).toHaveLength(ids.length + 1);
+    expect(lines(finishes)).toHaveLength(ids.length);
+    expect(lines(finishes)).not.toContain('2');
+    const log = readText(join(night, 'night.log'));
+    expect(log).toContain('resumed from step run_batch');
+    expect(log).toContain('flaky: "test.ts > order" failed 1 of 10');
+    expect(log).toContain('stopped cleanly; can resume');
+    expect(readdirSync(root).filter((name) => name.endsWith('.lock'))).toEqual([]);
+  } finally {
+    for (const { child, exited } of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exited;
+    }
+    if (night) cleanSuite(night);
+  }
+}, 20_000);

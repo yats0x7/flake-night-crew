@@ -102,7 +102,7 @@ async function phase(name: string, count: number, trigger: Trigger = 'none') {
 }
 
 function snapshot() {
-  return Object.fromEntries(readdirSync(root, { encoding: 'utf8', recursive: true }).sort()
+  return Object.fromEntries(readdirSync(root, { encoding: 'utf8', recursive: true }).sort((a, b) => a.localeCompare(b))
     .filter((path) => statSync(join(root, path)).isFile())
     .map((path) => [path, readFileSync(join(root, path))]));
 }
