@@ -71,12 +71,14 @@ export async function scoutRound(options: RoundOptions): Promise<boolean> {
       const queuePath = join(dir, 'queue.json');
       const queue = readJson<QueuedFlake[]>(queuePath) ?? [];
       const known = new Set(queue.filter((item) => item.commit === commit).map((item) => item.testId));
+      const added: Array<[string, number, number]> = [];
       for (const [testId, { label, failures, runs }] of Object.entries(tests)) {
         if (label !== 'flaky' || known.has(testId)) continue;
-        log('scout', `flaky: ${JSON.stringify(testId)} failed ${failures} of ${runs}`);
         queue.push({ commit, testId, status: 'open', attempts: 0 });
+        added.push([testId, failures, runs]);
       }
       writeJson(queuePath, queue);
+      for (const [testId, failures, runs] of added) log('scout', `flaky: ${JSON.stringify(testId)} failed ${failures} of ${runs}`);
       return Object.keys(tests).length;
     },
   }));

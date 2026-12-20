@@ -1,8 +1,28 @@
-import { lstatSync, mkdirSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs';
-import { join } from 'node:path';
-import { git } from '../git.ts';
+import { spawnSync } from 'node:child_process';
+import { cpSync, lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { childEnv, git } from '../git.ts';
+import { additions, dependencyManifest, fileHashes, inside, trackedFiles } from './integrity.ts';
 
-export type Worktree = { path: string; target: string; commit: string };
+export type Worktree = { path: string; target: string; commit: string; dependencies: string };
+
+export function configuredWorkRoot(root: string, target: string, value: unknown = '../flake-night-work'): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid workRoot');
+  const destination = resolve(root, value);
+  const validate = (path: string) => {
+    if (inside(root, path) || inside(target, path)) throw new Error('workRoot must be outside the crew and target repositories');
+  };
+  validate(destination);
+  function canonical(path: string): string {
+    try { return realpathSync(path); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      return join(canonical(dirname(path)), basename(path));
+    }
+  }
+  const path = canonical(destination);
+  validate(path);
+  return path;
+}
 export const isName = (name: string) => /^[a-z0-9-]+$/.test(name);
 
 export function removeWorktree({ target, path }: Worktree): void {
@@ -15,20 +35,34 @@ export function resetWorktree(tree: Worktree): void {
   removeWorktree(tree);
   git(tree.target, 'worktree', 'add', '--detach', '--', tree.path, tree.commit);
   try {
-    symlinkSync(dependencies, join(tree.path, 'node_modules'), 'dir');
+    const copy = join(tree.path, 'node_modules');
+    if (process.platform !== 'darwin' || spawnSync('/bin/cp', ['-cR', dependencies, copy], { env: childEnv() }).status !== 0) {
+      rmSync(copy, { recursive: true, force: true });
+      cpSync(dependencies, copy, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+    }
+    tree.dependencies = dependencyManifest(copy);
   } catch (error) {
     removeWorktree(tree);
     throw error;
   }
 }
 
-export function createWorktree(nightDir: string, id: string, target: string, commit: string): Worktree {
+export function createWorktree(nightDir: string, id: string, target: string, commit: string, workRoot: string): Worktree {
   if (!isName(id)) throw new Error('Invalid worktree id');
-  const parent = join(nightDir, 'worktrees');
+  mkdirSync(workRoot, { recursive: true });
+  const realWorkRoot = realpathSync(workRoot);
+  const parent = join(realWorkRoot, basename(nightDir));
   mkdirSync(parent, { recursive: true });
+  if (lstatSync(parent).isSymbolicLink()) throw new Error('Worktree parent must not be redirected');
+  const path = join(parent, id);
+  try {
+    if (lstatSync(path).isSymbolicLink()) throw new Error('Worktree parent must not be redirected');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   target = realpathSync(target);
   const tree = {
-    path: join(realpathSync(parent), id), target,
+    path, target, dependencies: '',
     commit: git(target, 'rev-parse', '--verify', '--end-of-options', `${commit}^{commit}`).trim(),
   };
   resetWorktree(tree);
@@ -39,8 +73,9 @@ export function outsideTriggerChanges(tree: Worktree, id: string): string[] {
   if (!isName(id)) throw new Error('Invalid trigger id');
   const root = `repro/${id}/`;
   // Tracked files must be unchanged, even inside the trigger directory.
-  const changes = new Set(git(tree.path, 'diff', '--no-renames', '--name-only', '-z', tree.commit, '--')
-    .split('\0').filter(Boolean));
+  const { flagged, paths } = trackedFiles(tree.path, tree.commit);
+  const changes = new Set(flagged);
+  for (const [path, hash] of fileHashes(tree.path, paths.keys())) if (hash !== paths.get(path)) changes.add(path);
   // Check staged changes separately (e.g. stage an edit, then restore the working copy).
   for (const path of git(tree.path, 'diff', '--cached', '--no-renames', '--name-only', '-z', tree.commit, '--').split('\0').filter(Boolean)) {
     changes.add(path);
@@ -50,11 +85,21 @@ export function outsideTriggerChanges(tree: Worktree, id: string): string[] {
     const path = entry.slice(3);
     const added = entry.startsWith('?? ') || entry.startsWith('!! ');
     if (added && (path === root.slice(0, -1) || path.startsWith(root))) continue;
-    if (added && path === 'node_modules') continue;
+    if (added && (path === 'node_modules' || path.startsWith('node_modules/'))) continue;
     changes.add(path);
   }
-  const dependencies = join(tree.path, 'node_modules');
-  if (!lstatSync(dependencies, { throwIfNoEntry: false })?.isSymbolicLink()
-    || readlinkSync(dependencies) !== realpathSync(join(tree.target, 'node_modules'))) changes.add('node_modules');
+  if (!dependenciesIntact(tree)) changes.add('node_modules');
   return [...changes];
+}
+
+export function dependenciesIntact(tree: Worktree): boolean {
+  try { return dependencyManifest(join(tree.path, 'node_modules')) === tree.dependencies; } catch { return false; }
+}
+
+export function trialSnapshot(tree: Worktree) {
+  const { flagged, paths } = trackedFiles(tree.path, tree.commit);
+  if (flagged.size || git(tree.path, 'rev-parse', 'HEAD').trim() !== tree.commit) throw new Error('Trial changed Git metadata');
+  const local = additions(tree.path).filter((path) => path !== 'node_modules' && !path.startsWith('node_modules/'));
+  const staged = git(tree.path, 'diff', '--cached', '--raw', '-z', tree.commit, '--');
+  return JSON.stringify([staged, [...fileHashes(tree.path, new Set([...paths.keys(), ...local])).entries()].sort()]);
 }

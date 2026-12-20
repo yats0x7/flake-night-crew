@@ -26,7 +26,7 @@ export default class CartRunner extends VitestTestRunner {
 
   override async onBeforeRunTask(task: RunnerTask) {
     await super.onBeforeRunTask(task);
-    const markers = process.env.TRIGGER_MARKERS;
+    const markers = process.env.SCHEDULE_LOG;
     if (markers && this.contaminated && cartSuite(task.suite) && task.name === selected) {
       appendFileSync(markers, 'fired\n');
     }

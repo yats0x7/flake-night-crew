@@ -3,8 +3,8 @@ import { vi } from 'vitest';
 
 vi.mock('../../src/store.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/store.ts')>();
-  if (process.env.TRIGGER !== 'on') return actual;
-  const markers = process.env.TRIGGER_MARKERS;
+  if (process.env.DETERMINISTIC !== 'on') return actual;
+  const markers = process.env.SCHEDULE_LOG;
   const mark = (event: string) => { if (markers) appendFileSync(markers, `${event}\n`); };
 
   return {

@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { selectTest, trialRunner } from './trials.ts';
+import { git, systemPath } from '../git.ts';
+import { createWorktree, dependenciesIntact } from './worktree.ts';
 
 let dir: string;
 let artifacts: string;
@@ -18,15 +20,16 @@ afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true
 
 const fake = `
 import { writeFileSync } from 'node:fs';
-const { SCOUT_EVIDENCE, TRIGGER, TRIGGER_MARKERS } = process.env;
+const { SCOUT_EVIDENCE, DETERMINISTIC, SCHEDULE_LOG } = process.env;
+if (process.env.SECRET_TEST_VALUE || process.env.PATH !== ${JSON.stringify(systemPath)}) process.exit(11);
 const [scenario, mode, run, file, loader, cache, json, output, reporter, ...rest] = process.argv.slice(1);
 const name = process.cwd() + '/sample.test.ts';
 if (run !== 'run' || file !== name || process.argv.includes('-t')
   || loader !== '--configLoader=runner' || cache !== '--no-cache' || json !== '--reporter=json'
   || !reporter.endsWith('/src/scout/reporter.ts')) process.exit(9);
-if (mode === 'none' ? TRIGGER !== undefined || TRIGGER_MARKERS !== undefined || rest.length !== 0
-  : TRIGGER !== mode || !TRIGGER_MARKERS || rest.join(' ') !== '--config repro/demo/vitest.config.ts') process.exit(10);
-if (mode === 'on') writeFileSync(TRIGGER_MARKERS, 'armed\\npaired\\n');
+if (mode === 'none' ? DETERMINISTIC !== undefined || SCHEDULE_LOG !== undefined || rest.length !== 0
+  : DETERMINISTIC !== mode || !SCHEDULE_LOG || rest.join(' ') !== '--config repro/demo/vitest.config.ts') process.exit(10);
+if (mode === 'on') writeFileSync(SCHEDULE_LOG, 'armed\\npaired\\n');
 console.log('child output');
 if (scenario === 'timeout') setInterval(() => {}, 1000);
 else if (scenario === 'signal') process.kill(process.pid, 'SIGTERM');
@@ -49,8 +52,9 @@ const runner = (scenario: string, mode: string) => trialRunner({ worktree: dir, 
   timeoutMs: scenario === 'timeout' ? 100 : undefined });
 
 it('writes isolated evidence for fresh processes on, off and with no trigger', async () => {
-  vi.stubEnv('TRIGGER', 'inherited');
-  vi.stubEnv('TRIGGER_MARKERS', 'inherited');
+  vi.stubEnv('DETERMINISTIC', 'inherited');
+  vi.stubEnv('SCHEDULE_LOG', 'inherited');
+  vi.stubEnv('SECRET_TEST_VALUE', 'not inherited');
   const failure = { outcome: 'fail', fingerprint, markers: ['armed', 'paired'] };
   expect(await runner('failure', 'on')('forced', 5, 'on')).toEqual(Array.from({ length: 5 }, () => failure));
   expect(await runner('pass', 'off')('control', 1, 'off')).toEqual([{ outcome: 'pass', markers: [] }]);
@@ -80,18 +84,54 @@ it('runs the whole Vitest file and uses only the target test result', async () =
 import base from '../../vitest.config.ts';
 export default mergeConfig(base, { test: { setupFiles: ['./repro/demo/trigger.ts'] } });\n`);
   writeFileSync(join(dir, 'repro/demo/trigger.ts'), `import { appendFileSync } from 'node:fs';
-if (process.env.TRIGGER === 'on') appendFileSync(process.env.TRIGGER_MARKERS, 'fired\\n');\n`);
+if (process.env.DETERMINISTIC === 'on') appendFileSync(process.env.SCHEDULE_LOG, 'fired\\n');\n`);
   writeFileSync(join(dir, 'sample.test.ts'), `import { describe, expect, it } from 'vitest';
 describe('shop', () => {
   it('fails independently of the target', () => { throw new Error('unrelated'); });
-  it('handles (1 + 2)', () => expect(process.env.TRIGGER).not.toBe('on'));
+  it('handles (1 + 2)', () => expect(process.env.DETERMINISTIC).not.toBe('on'));
 });\n`);
   const run = trialRunner({ worktree: dir, dir: artifacts, test, trigger: 'demo' });
   expect(await run('forced', 1, 'on')).toEqual([{ outcome: 'fail', markers: ['fired'], fingerprint: {
-    name: 'AssertionError', message: expect.any(String), assertion: "it('handles (1 + 2)', () => expect(process.env.TRIGGER).not.toBe('on'));",
+    name: 'AssertionError', message: expect.any(String), assertion: "it('handles (1 + 2)', () => expect(process.env.DETERMINISTIC).not.toBe('on'));",
   } }]);
   expect(await run('normal', 1, 'none')).toEqual([{ outcome: 'pass', markers: [] }]);
 }, 10_000);
+
+it('removes Vitest caches before dependency checks while checking every other dependency path', () => {
+  const target = join(dir, 'target');
+  mkdirSync(join(target, 'node_modules'), { recursive: true });
+  writeFileSync(join(target, 'node_modules/local'), 'before');
+  writeFileSync(join(target, '.gitignore'), 'node_modules/\\n');
+  git(target, 'init', '-q');
+  git(target, 'add', '.');
+  git(target, '-c', 'user.name=Proof', '-c', 'user.email=proof@example.test', 'commit', '-qm', 'Seed', '--no-gpg-sign');
+  const tree = createWorktree(join(dir, 'night'), 'demo', target, 'HEAD', join(dir, 'trees'));
+  for (const cache of ['.vite', '.vite-temp']) {
+    mkdirSync(join(tree.path, 'node_modules', cache), { recursive: true });
+    writeFileSync(join(tree.path, 'node_modules', cache, 'cache'), 'generated');
+  }
+  expect(dependenciesIntact(tree)).toBe(true);
+  expect(readdirSync(join(tree.path, 'node_modules')).filter((name) => ['.vite', '.vite-temp'].includes(name))).toEqual([]);
+  writeFileSync(join(tree.path, 'node_modules/local'), 'changed');
+  expect(dependenciesIntact(tree)).toBe(false);
+});
+
+it.each(['sample.test.ts', 'node_modules/local', 'new-app.ts'])('invalidates a trial that changes %s', async (path) => {
+  const target = join(dir, 'target');
+  mkdirSync(join(target, 'node_modules'), { recursive: true });
+  writeFileSync(join(target, 'node_modules/local'), 'before');
+  writeFileSync(join(target, test.file), 'before');
+  writeFileSync(join(target, '.gitignore'), 'node_modules/\n');
+  git(target, 'init', '-q');
+  git(target, 'add', '.');
+  git(target, '-c', 'user.name=Proof', '-c', 'user.email=proof@example.test', 'commit', '-qm', 'Seed', '--no-gpg-sign');
+  const tree = createWorktree(join(dir, 'night'), 'demo', target, 'HEAD', join(dir, 'trees'));
+  const run = trialRunner({ tree, worktree: tree.path, dir: artifacts, test, trigger: 'demo',
+    command: { file: process.execPath, args: ['--input-type=module', '-e', fake + `\nwriteFileSync(${JSON.stringify(path)}, 'after');`, '--', 'pass', 'none'] } });
+  expect(await run('checked', 2, 'none')).toEqual(Array.from({ length: 2 }, () => ({ outcome: 'invalid', markers: [],
+    reason: path.startsWith('node_modules/') ? 'Trial phase changed node_modules' : 'Trial changed worktree files or Git metadata' })));
+  expect(await run('later', 1, 'none')).toMatchObject([{ outcome: 'invalid' }]);
+});
 
 it('parses project-qualified IDs and rejects paths outside the checkout', () => {
   expect(selectTest('[unit] src/shop.test.ts > shop > check')).toMatchObject({ project: 'unit', file: 'src/shop.test.ts' });

@@ -1,0 +1,12 @@
+{
+  "testId": "src/cart.test.ts > carts > starts with no items",
+  "cause": "order",
+  "bugIsIn": "test",
+  "evidence": [
+    "src/cart.test.ts:4-5 shares one Shop and the guest cart between tests.",
+    "src/cart.test.ts:8-10 expects that cart to start empty; src/cart.test.ts:12-16 leaves an item in it."
+  ],
+  "howToForceIt": "Within the carts suite in src/cart.test.ts, run the test that stores a selected product immediately before the test that starts with no items, before the test that clears the cart.",
+  "userImpact": "none",
+  "confidence": "high"
+}

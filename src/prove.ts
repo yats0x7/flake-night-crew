@@ -10,7 +10,9 @@ import { checkTrigger } from './proof/check-trigger.ts';
 import type { PhaseLog } from './proof/check-trigger.ts';
 import { proveFix } from './proof/prove-fix.ts';
 import { selectTest, trialRunner } from './proof/trials.ts';
-import { createWorktree, isName, outsideTriggerChanges } from './proof/worktree.ts';
+import { configuredWorkRoot, createWorktree, isName, outsideTriggerChanges } from './proof/worktree.ts';
+import { sameTrigger, triggerFiles } from './proof/trigger-files.ts';
+import { cleanTirion } from './tirion.ts';
 import { openResults } from './scout/results.ts';
 import type { TestStats } from './scout/results.ts';
 
@@ -55,7 +57,8 @@ export async function runProof(args: ReturnType<typeof parseProveArgs>, root = p
     throw new Error('Invalid target, trigger or fix name');
   }
   const test = selectTest(args.test);
-  const targets = readJson<{ targets?: Record<string, unknown> }>(join(root, 'night.config.json'))?.targets;
+  const settings = readJson<{ targets?: Record<string, unknown>; workRoot?: unknown }>(join(root, 'night.config.json')) ?? {};
+  const { targets } = settings;
   const path = targets && Object.hasOwn(targets, args.target) ? targets[args.target] : undefined;
   if (typeof path !== 'string' || !path || isAbsolute(path)) throw new Error(`No relative repository path configured for ${args.target}`);
   const target = realpathSync(resolve(root, path));
@@ -67,15 +70,30 @@ export async function runProof(args: ReturnType<typeof parseProveArgs>, root = p
   const release = acquireNightLock(runs);
   try {
     const scout = latestScoutEvidence(runs, target, test.id);
+    cleanTirion(scout.dir);
     const log = createNightLog(scout.dir);
     try {
       log('gatekeeper', `Scout: ${test.id} failed ${scout.failures} of ${scout.total} runs on ${scout.commit}`);
-      const tree = createWorktree(scout.dir, args.trigger, target, scout.commit);
+      const workRoot = configuredWorkRoot(realpathSync(root), target, settings.workRoot);
+      const tree = createWorktree(scout.dir, args.trigger, target, scout.commit, workRoot);
       cpSync(source, join(tree.path, 'repro', args.trigger), { recursive: true, force: false, errorOnExist: true });
-      const run = trialRunner({ worktree: tree.path, dir: join(scout.dir, 'proof', args.trigger), test, trigger: args.trigger });
+      const trialOptions = { tree, worktree: tree.path, dir: join(scout.dir, 'proof', args.trigger), test, trigger: args.trigger };
       const phaseLog: PhaseLog = (phase, { total, passed, failed, invalid, fired }) =>
         log('gatekeeper', `${phase}: ${passed}/${total} passed, ${failed}/${total} failed, ${invalid}/${total} invalid, ${fired}/${total} fired`);
-      const trigger = await checkTrigger({ run, fingerprint: scout.fingerprint, changes: () => outsideTriggerChanges(tree, args.trigger), log: phaseLog });
+      let files: Map<string, string> | undefined;
+      const changes = () => {
+        const paths = outsideTriggerChanges(tree, args.trigger);
+        if (paths.length) return paths;
+        try {
+          const current = triggerFiles(tree.path, args.trigger);
+          if (files && !sameTrigger(files, current)) return ['Deterministic setup changed during trials'];
+          files = current;
+          return [];
+        } catch (error) {
+          return [error instanceof Error ? error.message : String(error)];
+        }
+      };
+      const trigger = await checkTrigger({ run: trialRunner(trialOptions), fingerprint: scout.fingerprint, changes, log: phaseLog });
       log('gatekeeper', `trigger ${trigger.verdict}${'reason' in trigger ? `: ${trigger.reason}` : ''}`);
       if (trigger.verdict !== 'accepted' || args.fix === undefined) return trigger;
       const patch = join(root, 'fixtures', 'fixes', `${args.fix}.patch`);
@@ -84,7 +102,7 @@ export async function runProof(args: ReturnType<typeof parseProveArgs>, root = p
         throw new Error('Fix patch must change at least one file and leave repro/ untouched');
       }
       git(tree.path, 'apply', '--', patch);
-      const proof = await proveFix({ run, failureRate: scout.failureRate, log: phaseLog });
+      const proof = await proveFix({ run: trialRunner(trialOptions), failureRate: scout.failureRate, log: phaseLog });
       log('gatekeeper', `fix ${proof.verdict}${'reason' in proof ? `: ${proof.reason}` : proof.capped ? ' (normal reruns capped)' : ''}`);
       return proof;
     } catch (error) {

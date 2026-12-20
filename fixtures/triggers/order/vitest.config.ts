@@ -18,7 +18,7 @@ class CartSequencer extends BaseSequencer {
   }
 }
 
-export default mergeConfig(target, defineConfig(process.env.TRIGGER === 'on' ? {
+export default mergeConfig(target, defineConfig(process.env.DETERMINISTIC === 'on' ? {
   test: {
     sequence: { sequencer: CartSequencer, shuffle: false },
     runner: fileURLToPath(new URL('./runner.ts', import.meta.url)),

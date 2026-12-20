@@ -1,18 +1,19 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { writeJson } from './files.ts';
 import { git } from './git.ts';
 import { latestScoutEvidence, main, parseProveArgs, runProof } from './prove.ts';
 import { trialRunner } from './proof/trials.ts';
-import { createWorktree, outsideTriggerChanges, removeWorktree, resetWorktree } from './proof/worktree.ts';
+import { configuredWorkRoot, createWorktree, outsideTriggerChanges, removeWorktree, resetWorktree } from './proof/worktree.ts';
 
 vi.mock('./proof/trials.ts', async (original) => ({ ...await original<typeof import('./proof/trials.ts')>(), trialRunner: vi.fn() }));
 
 let root: string;
 let target: string;
 let commit: string;
+let workRoot: string;
 const id = 'src/file.test.ts > test';
 const fingerprint = { name: 'AssertionError', message: 'not equal', assertion: 'expect(a).toBe(b)' };
 const names = ['--target', 'demo', '--test', id, '--trigger', 'hand-written'];
@@ -21,6 +22,7 @@ const parsed = { target: 'demo', test: id, trigger: 'hand-written', fix: undefin
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'prove-')));
   target = join(root, 'target');
+  workRoot = realpathSync(mkdtempSync(join(tmpdir(), 'proof-worktrees-')));
   mkdirSync(join(target, 'node_modules'), { recursive: true });
   git(target, 'init', '-q');
   writeFileSync(join(target, 'app.ts'), 'before\n');
@@ -29,7 +31,7 @@ beforeEach(() => {
   git(target, '-c', 'user.name=Proof test', '-c', 'user.email=proof@example.test', '-c', 'commit.gpgSign=false', 'commit', '-qm', 'Fixture');
   commit = git(target, 'rev-parse', 'HEAD').trim();
 });
-afterEach(() => { vi.resetAllMocks(); vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.resetAllMocks(); vi.restoreAllMocks(); rmSync(root, { recursive: true, force: true }); rmSync(workRoot, { recursive: true, force: true }); });
 
 function night(name: string, startedAt: number, repo = target, failures = 1, withEvidence = true) {
   const path = join(root, 'runs', name);
@@ -74,11 +76,14 @@ it('uses the newest stats for the target and a valid matching failure on the sam
 
 it('creates, resets and removes detached worktrees without touching the source checkout', () => {
   const dir = night('worktree', 1);
-  expect(() => createWorktree(dir, '../escape', target, commit)).toThrow('Invalid worktree id');
-  const tree = createWorktree(dir, 'race', target, commit);
-  expect(tree.path).toBe(join(dir, 'worktrees/race'));
+  expect(() => createWorktree(dir, '../escape', target, commit, workRoot)).toThrow('Invalid worktree id');
+  const tree = createWorktree(dir, 'race', target, commit, workRoot);
+  expect(tree.path).toBe(join(workRoot, 'worktree/race'));
   expect(git(tree.path, 'branch', '--show-current').trim()).toBe('');
-  expect(readlinkSync(join(tree.path, 'node_modules'))).toBe(join(target, 'node_modules'));
+  writeFileSync(join(tree.path, 'node_modules/local'), 'local only');
+  expect(existsSync(join(target, 'node_modules/local'))).toBe(false);
+  expect(outsideTriggerChanges(tree, 'race')).toContain('node_modules');
+  resetWorktree(tree);
   mkdirSync(join(tree.path, 'repro/race'), { recursive: true });
   writeFileSync(join(tree.path, 'repro/race/vitest.config.ts'), 'export default {};');
   expect(outsideTriggerChanges(tree, 'race')).toEqual([]);
@@ -90,9 +95,10 @@ it('creates, resets and removes detached worktrees without touching the source c
   writeFileSync(join(tree.path, 'ignored/suspicious.log'), 'ignored');
   expect(outsideTriggerChanges(tree, 'race')).toEqual(expect.arrayContaining(['app.ts', 'repro/race-copy', 'ignored/suspicious.log']));
   expect(readFileSync(join(target, 'app.ts'), 'utf8')).toBe('before\n');
-  expect(createWorktree(dir, 'race', target, commit)).toEqual(tree);
+  expect(createWorktree(dir, 'race', target, commit, workRoot).path).toBe(tree.path);
+  resetWorktree(tree);
   expect(outsideTriggerChanges(tree, 'race')).toEqual([]);
-  unlinkSync(join(tree.path, 'node_modules'));
+  rmSync(join(tree.path, 'node_modules'), { recursive: true });
   expect(outsideTriggerChanges(tree, 'race')).toEqual(['node_modules']);
   resetWorktree(tree);
   expect(outsideTriggerChanges(tree, 'race')).toEqual([]);
@@ -101,10 +107,47 @@ it('creates, resets and removes detached worktrees without touching the source c
   expect(existsSync(tree.path)).toBe(false);
 });
 
+it('allows symlinks above the work root but rejects symlinked worktree parents', () => {
+  const dir = night('symlink-workroot', 1);
+  const workRootAlias = join(root, 'work-root-alias');
+  symlinkSync(root, workRootAlias, 'dir');
+  const linkedRoot = join(workRootAlias, 'linked-work');
+  const tree = createWorktree(dir, 'allowed', target, commit, linkedRoot);
+  expect(tree.path).toBe(join(root, 'linked-work', basename(dir), 'allowed'));
+  removeWorktree(tree);
+
+  const protectedRoot = join(root, 'protected-work');
+  mkdirSync(protectedRoot);
+  symlinkSync(root, join(protectedRoot, basename(dir)), 'dir');
+  expect(() => createWorktree(dir, 'rejected', target, commit, protectedRoot)).toThrow('Worktree parent must not be redirected');
+});
+
+it('resolves the default and rejects a work root inside either repository', () => {
+  expect(configuredWorkRoot(root, target)).toBe(join(root, '..', 'flake-night-work'));
+  expect(configuredWorkRoot(root, target, workRoot)).toBe(workRoot);
+  expect(() => configuredWorkRoot(root, target, './work')).toThrow('outside');
+  expect(() => configuredWorkRoot(root, target, target)).toThrow('outside');
+  expect(() => configuredWorkRoot(root, target, 4)).toThrow('Invalid workRoot');
+});
+
+it.each(['--skip-worktree', '--assume-unchanged'])('reports hidden tracked edits as changes (%s)', (flag) => {
+  const tree = createWorktree(night('hidden', 1), 'race', target, commit, workRoot);
+  git(tree.path, 'update-index', flag, 'app.ts');
+  writeFileSync(join(tree.path, 'app.ts'), 'hidden');
+  expect(git(tree.path, 'diff')).toBe('');
+  expect(outsideTriggerChanges(tree, 'race')).toContain('app.ts');
+});
+
+it('ignores ambient Git controls', () => {
+  vi.stubEnv('GIT_DIR', join(root, 'missing'));
+  vi.stubEnv('GIT_INDEX_FILE', join(root, 'empty-index'));
+  try { expect(git(target, 'rev-parse', 'HEAD').trim()).toBe(commit); } finally { vi.unstubAllEnvs(); }
+});
+
 it('logs each CLI phase and only applies a named patch to the detached worktree after acceptance', async () => {
   const dir = night('cli', 1);
   await expect(runProof(parsed, root)).rejects.toThrow('No relative repository path');
-  writeJson(join(root, 'night.config.json'), { targets: { demo: './target' } });
+  writeJson(join(root, 'night.config.json'), { targets: { demo: './target' }, workRoot });
   await expect(runProof(parsed, root)).rejects.toThrow('must contain vitest.config.ts');
   const source = join(root, 'fixtures/triggers/hand-written');
   mkdirSync(source, { recursive: true });

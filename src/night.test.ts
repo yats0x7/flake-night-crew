@@ -8,6 +8,7 @@ import { readJson, readText } from './files.ts';
 import { git } from './git.ts';
 import { acquireNightLock, openNight, saveNight } from './night-state.ts';
 import { parseNightArgs, runNight } from './night.ts';
+import { processStart } from './process-state.ts';
 import { openResults } from './scout/results.ts';
 import { roundCheckpoint, scoutRound } from './scout/round.ts';
 import { cleanSuite } from './scout/run-suite.ts';
@@ -60,15 +61,17 @@ it('validates CLI hours and target, with a seven-hour default', () => {
 
 it('refuses concurrent locks, ignores a dead PID and releases its own lock', () => {
   const live = join(dir, `night-${process.ppid}.lock`);
-  writeFileSync(live, `${process.ppid}\n`);
+  writeFileSync(live, JSON.stringify({ pid: process.ppid, started: processStart(process.ppid) }));
   expect(() => acquireNightLock(dir)).toThrow('Night already running');
   const own = join(dir, `night-${process.pid}.lock`);
   expect(existsSync(own)).toBe(false);
-  rmSync(live);
+  writeFileSync(live, JSON.stringify({ pid: process.ppid, started: 'different process' }));
   const stale = join(dir, 'night-2147483647.lock');
-  writeFileSync(stale, '2147483647\n');
+  writeFileSync(stale, JSON.stringify({ pid: 2147483647, started: 'dead process' }));
   const release = acquireNightLock(dir);
+  expect(readJson(own)).toEqual({ pid: process.pid, started: processStart(process.pid) });
   expect(existsSync(stale)).toBe(false);
+  expect(existsSync(live)).toBe(false);
   expect(() => acquireNightLock(dir)).toThrow();
   release();
   expect(existsSync(own)).toBe(false);
@@ -186,7 +189,7 @@ it('resumes the CLI after SIGKILL mid-batch without repeating a completed slot',
     expect(lines(finishes)).not.toContain('2');
     const log = readText(join(night, 'night.log'));
     expect(log).toContain('resumed from step run_batch');
-    expect(log).toContain('flaky: "test.ts > order" failed 1 of 10');
+    expect(log?.match(/flaky: "test\.ts > order" failed 1 of 10/g)).toHaveLength(1);
     expect(log).toContain('stopped cleanly; can resume');
     expect(readdirSync(root).filter((name) => name.endsWith('.lock'))).toEqual([]);
   } finally {

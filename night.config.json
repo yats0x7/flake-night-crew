@@ -1,4 +1,8 @@
 {
+  "tirionModel": "gpt-6.2-sol",
+  "nightSpendCapUsd": 3,
+  "tirionCallEstimateUsd": 0.5,
+  "workRoot": "../flake-night-work",
   "targets": {
     "night-shop": "../night-shop"
   }

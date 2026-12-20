@@ -1,14 +1,45 @@
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { linkSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJson } from './files.ts';
 import { localTimestamp } from './log.ts';
+import { processStart } from './process-state.ts';
+import type { ProcessIdentity } from './process-state.ts';
 
 export function acquireNightLock(root: string): () => void {
   mkdirSync(root, { recursive: true });
   const own = `night-${process.pid}.lock`;
   const lock = join(root, own);
-  // Publish our claim before checking the others, so two starters cannot both proceed.
-  writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' });
+  const started = processStart(process.pid);
+  if (!started) throw new Error('Cannot identify the night process');
+  const live = (path: string, pid: number) => {
+    try {
+      const claim = readJson<ProcessIdentity>(path);
+      return claim?.pid === pid && Boolean(claim.started) && claim.started === processStart(pid);
+    } catch (error) {
+      if (error instanceof SyntaxError) return false;
+      throw error;
+    }
+  };
+  // Publish a complete claim atomically before checking other contenders.
+  const pending = join(root, `.night-${randomUUID()}.pending`);
+  writeFileSync(pending, JSON.stringify({ pid: process.pid, started }), { flag: 'wx' });
+  const checkClaim = (path: string, pid: number) => {
+    const before = lstatSync(path, { throwIfNoEntry: false });
+    if (!before) return;
+    if (live(path, pid)) throw new Error(`Night already running (pid ${pid})`);
+    const after = lstatSync(path, { throwIfNoEntry: false });
+    if (after?.ino === before.ino && after.dev === before.dev) rmSync(path, { force: true });
+  };
+  try {
+    try { linkSync(pending, lock); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      checkClaim(lock, process.pid);
+      linkSync(pending, lock);
+    }
+  } finally {
+    rmSync(pending, { force: true });
+  }
   const release = () => rmSync(lock, { force: true });
   try {
     for (const name of readdirSync(root)) {
@@ -16,16 +47,7 @@ export function acquireNightLock(root: string): () => void {
       if (!match || name === own) continue;
       const pid = Number(match[1]);
       if (!Number.isSafeInteger(pid) || pid < 1) continue;
-      try {
-        process.kill(pid, 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-          rmSync(join(root, name), { force: true });
-          continue;
-        }
-        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
-      }
-      throw new Error(`Night already running (pid ${pid})`);
+      checkClaim(join(root, name), pid);
     }
     return release;
   } catch (error) {

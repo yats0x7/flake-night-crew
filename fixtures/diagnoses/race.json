@@ -1,0 +1,13 @@
+{
+  "testId": "src/orders.test.ts > checkout > sells the last item only once",
+  "cause": "race",
+  "bugIsIn": "app",
+  "evidence": [
+    "src/orders.test.ts:83-94 starts two checkouts for the last lamp and expects exactly one to succeed.",
+    "src/shop.ts:64-68 reads stock and prepares a write, but src/shop.ts:74-77 awaits payment before applying the update.",
+    "src/store.ts:27-35 returns a snapshot, then sets a stock count without checking that this snapshot is still current."
+  ],
+  "howToForceIt": "During the two checkouts, hold the first lamp stock read until both checkout callers have obtained their snapshot, then release both. Do not count the earlier lamp lookups made while setting up the carts.",
+  "userImpact": "Two customers can pay for the same last unit.",
+  "confidence": "high"
+}

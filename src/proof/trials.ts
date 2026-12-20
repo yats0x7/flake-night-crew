@@ -3,6 +3,9 @@ import { closeSync, mkdirSync, mkdtempSync, openSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { ErrorFingerprint } from '../classify.ts';
 import { readText, writeJson } from '../files.ts';
+import { childEnv } from '../git.ts';
+import { dependenciesIntact, trialSnapshot } from './worktree.ts';
+import type { Worktree } from './worktree.ts';
 import { readTests, reporter } from '../scout/run-suite.ts';
 import type { SuiteCommand } from '../scout/run-suite.ts';
 
@@ -25,7 +28,7 @@ export function selectTest(id: string): TestSelection {
 
 type Options = {
   worktree: string; dir: string; test: TestSelection; trigger: string;
-  command?: SuiteCommand; timeoutMs?: number;
+  command?: SuiteCommand; timeoutMs?: number; tree?: Worktree;
 };
 
 function killGroup(pid: number | undefined) {
@@ -71,14 +74,12 @@ async function runTrial(options: Options, dir: string, mode: TriggerMode): Promi
   const markersPath = join(dir, 'markers.log');
   const reportPath = join(dir, 'vitest.json');
   const evidence = join(dir, 'evidence.json');
-  const env: NodeJS.ProcessEnv = { ...process.env, SCOUT_EVIDENCE: evidence };
-  delete env.TRIGGER;
-  delete env.TRIGGER_MARKERS;
+  const env: NodeJS.ProcessEnv = { ...childEnv(), SCOUT_EVIDENCE: evidence };
   const args = ['run', resolve(worktree, test.file), '--configLoader=runner', '--no-cache',
     '--reporter=json', `--outputFile=${reportPath}`, `--reporter=${reporter}`];
   if (test.project) args.push('--project', test.project);
   if (mode !== 'none') {
-    Object.assign(env, { TRIGGER: mode, TRIGGER_MARKERS: markersPath });
+    Object.assign(env, { DETERMINISTIC: mode, SCHEDULE_LOG: markersPath });
     args.push('--config', `repro/${trigger}/vitest.config.ts`);
   }
   const command = options.command ?? { file: process.execPath, args: [join(worktree, 'node_modules/vitest/vitest.mjs')] };
@@ -97,20 +98,38 @@ async function runTrial(options: Options, dir: string, mode: TriggerMode): Promi
 }
 
 export function trialRunner(options: Options): TrialRunner {
+  const { tree } = options;
+  const snapshot = () => {
+    try { return tree ? trialSnapshot(tree) : ''; } catch { return undefined; }
+  };
+  let baseline: string | undefined;
+  let initialized = false;
   return async (phase, count, mode) => {
     mkdirSync(options.dir, { recursive: true });
     const phaseDir = mkdtempSync(join(resolve(options.dir), `${phase}-`));
+    const current = snapshot();
+    if (!initialized) { baseline = current; initialized = true; }
+    let reason = baseline === undefined || current !== baseline ? 'Could not verify worktree before trials' : undefined;
+    if (tree && !dependenciesIntact(tree)) reason = 'Trial phase changed node_modules';
     const trials: Trial[] = [];
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(count, 4) }, async () => {
+    // With integrity checks enabled, only one trial may touch this checkout at a time.
+    await Promise.all(Array.from({ length: Math.min(count, tree ? 1 : 4) }, async () => {
       while (next < count) {
         const index = next++;
         const dir = join(phaseDir, String(index + 1));
         mkdirSync(dir);
-        trials[index] = await runTrial(options, dir, mode);
-        writeJson(join(dir, 'result.json'), trials[index]);
+        if (!reason) {
+          trials[index] = await runTrial(options, dir, mode);
+          if (tree && snapshot() !== baseline) reason = 'Trial changed worktree files or Git metadata';
+        }
+        if (reason) trials[index] = { outcome: 'invalid', reason, markers: [] };
       }
     }));
+    if (tree && !dependenciesIntact(tree)) {
+      trials.fill({ outcome: 'invalid', reason: 'Trial phase changed node_modules', markers: [] });
+    }
+    trials.forEach((trial, index) => writeJson(join(phaseDir, String(index + 1), 'result.json'), trial));
     return trials;
   };
 }

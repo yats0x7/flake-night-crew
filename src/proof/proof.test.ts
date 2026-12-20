@@ -74,7 +74,8 @@ describe('fix proof', () => {
   it('is inconclusive when even one otherwise passing run never reaches the trigger', async () => {
     const { result, run } = await prove([...repeat(pass, 19), { ...pass, markers: ['armed', 'deadline'] }]);
     expect(result).toMatchObject({ verdict: 'inconclusive' });
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(result).toHaveProperty('reason', expect.stringContaining('normal rerun passed 59 of 59'));
+    expect(run).toHaveBeenNthCalledWith(2, 'fixed-normal', 59, 'none');
   });
 
   it.each([fail, invalid])('does not accept a failed or invalid trial in either proof phase (%#)', async (trial) => {

@@ -8,6 +8,7 @@ import { acquireNightLock, openNight, saveNight } from './night-state.ts';
 import { currentCommit, roundCheckpoint, scoutRound } from './scout/round.ts';
 import { cleanSuite } from './scout/run-suite.ts';
 import type { SuiteCommand } from './scout/run-suite.ts';
+import { cleanTirion } from './tirion.ts';
 
 export function parseNightArgs(args: string[]) {
   const { values } = parseArgs({ args, options: { target: { type: 'string' }, hours: { type: 'string' } } });
@@ -53,6 +54,7 @@ export async function runNight({ target, hours, root = resolve('runs'), command,
   try {
     const { dir, state, resumed } = openNight(root, repo, hours, now());
     cleanSuite(dir);
+    cleanTirion(dir);
     const log = createNightLog(dir, () => new Date(now()));
     if (resumed) {
       const saved = roundCheckpoint(dir, state.batch);
