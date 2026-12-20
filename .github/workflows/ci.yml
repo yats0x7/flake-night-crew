@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install root dependencies
+        run: npm ci
+      - name: Install checks dependencies
+        working-directory: checks
+        run: npm ci
+      - name: Typecheck root
+        run: npm run typecheck
+      - name: Typecheck checks
+        working-directory: checks
+        run: npm run typecheck
+      - name: Test with coverage
+        run: npm run test:coverage
+      - name: SonarQube Cloud scan
+        # Fork PRs do not receive repository secrets.
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork) }}
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

@@ -57,13 +57,15 @@ Detective and Reporter call a model through Omega. Reproducer and Fixer do their
 
 ## What counts as a reproduction
 
-A trigger is a small Vitest setup file that forces one condition while the **original test** runs, unchanged. It doesn't get to be a new test that fails for some other reason. `TRIGGER=on` and `TRIGGER=off` switch it.
+A trigger is a small file in `repro/<id>/` that forces one condition while the **original test** runs, unchanged. It doesn't get to be a new test that fails for some other reason. `TRIGGER=on` and `TRIGGER=off` switch it.
 
-| Cause | What the trigger does |
-|---|---|
-| Time | Controls the clock so time moves between the two calls |
-| Order | Runs the tests in a saved order. Save the list of tests, not only the seed, since adding a test changes what a seed does |
-| Race | Wraps a dependency so both callers reach the same point before either goes on |
+| Cause | What the trigger is | What it does |
+|---|---|---|
+| Time | Setup file | Controls the clock so time moves between the two calls |
+| Order | Vitest config with a custom sequencer | Runs the test files in a saved order. A setup file can't do this, because it runs inside each file. Save the list of files, not only the seed, since adding a test changes what a seed does |
+| Race | Setup file with `vi.mock` | Wraps a dependency so both callers reach the same point before either goes on |
+
+The trigger logs markers so the proof can see what happened: `armed` when the first caller is held, `paired` when the second arrives in time, `deadline` when the 200 ms limit releases the first one, and `late` when the second caller arrives after that.
 
 Gatekeeper accepts a trigger only when all of this holds on the unfixed commit:
 
@@ -102,7 +104,7 @@ One flake at a time. At most 2 fix attempts, and an accepted trigger is kept bet
 
 ## Rules for each step
 
-**Scout.** Use Vitest's JSON reporter, 10 suite runs per batch, shuffled order, recorded seed. Append one line per run to `runs/<night-id>/results.jsonl` with a run id, commit, seed, and each test's result and error. A test is flaky only with at least one pass and one fail on the same commit. A test that always fails is broken, so list it in the report and leave it alone.
+**Scout.** 10 suite runs per batch, shuffled order, recorded seed. Vitest's JSON reporter gives the counts, and a small custom reporter records each failure's error type, message and assertion line, which the JSON report doesn't keep reliably. Append one line per run to `runs/<night-id>/results.jsonl` with a run id, commit, seed, and each test's result and error. A run that crashes, times out or finds no tests is invalid, not a failure. A test is flaky only with at least one pass and one fail on the same commit. A test that always fails is broken, so list it in the report and leave it alone.
 
 **Detective.** Output must match this shape. Retry once if it doesn't, then mark the flake `needs_human`.
 
@@ -126,7 +128,7 @@ Low confidence is fine, since the trigger will show whether it is right. `unknow
 tirion --prompt "Do the task described in the input." --format result-json --timeout 1200 --prompt-permission-mode fail-on-ask
 ```
 
-Save the JSON result. Exit code 0 is done, 75 is a lost connection so retry, 1 or 143 is a failed attempt. Any other code stops the flake with an error in the log.
+Save the full JSON result to a file with `-o`, since Omega's supervisor keeps only part of a worker's output. Record both the exit code and Tirion's own `exit_classification`. Exit code 0 with `success` is done. 75 means the connection was lost, so retry, but check the worktree first because Tirion may have edited files before it stopped. 1, 130 or 143 is a failed attempt. A run killed by a signal may leave no JSON at all, which also counts as failed. Any other code stops the flake with an error in the log.
 
 **Diff check.** Reject the fix if it does any of these:
 
@@ -164,7 +166,7 @@ SonarQube: passed
 
 ## Surviving a crash
 
-- Write the checkpoint on every `workflow.checkpointed` event, to a temp file, then rename it. Recipe 39 shows this.
+- Write the checkpoint on every `workflow.checkpointed` event, to a temp file, then rename it. Recipe 39 shows this. Omega saves one checkpoint per superstep, so keep the workflow steps in a straight line, one step per superstep. Step 0 showed this working on Omega 1.8.2.
 - On start, `npm run night` looks for an unfinished night and resumes it with `runner.resume(workflow, { input }, { checkpoint })`. Log `resumed from step X`.
 - Keep a `queue.json` with each flake's status and attempts, saved the same way.
 - The step that was running when the process died will run again. Every tool step has to be safe to repeat:
@@ -217,7 +219,8 @@ All numbers come from the saved files. The model only writes the sentences aroun
 - Node 22.18 or newer.
 - Install `@future-agi/omega-core` from npm. The cookbook imports from `@omega/core`, so change those imports. Do not install anything from the `@omega` scope.
 - Keep worktrees under the project folder. Tirion's docs warn about `/tmp` paths on macOS.
-- In SonarQube Cloud, use CI-based analysis and not automatic analysis, so that coverage gets counted.
+- In SonarQube Cloud, use CI-based analysis and not automatic analysis, so that coverage gets counted. Organization `yats0x7`, projects `yats0x7_flake-night-crew` and `yats0x7_night-shop`, gate "Sonar way".
+- `checks/` holds the step 0 experiments. They are scripts with no unit tests, so leave them out of coverage with `sonar.coverage.exclusions`. They are still scanned for bugs and code smells. The gate itself stays as it is.
 - A night on a Mac: plug it in, keep the lid open, and run `caffeinate -is npm run night`.
 
 ## Build order
