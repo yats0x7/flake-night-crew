@@ -66,7 +66,7 @@ export function dependencyManifest(root: string): string {
     if (link === null && !stat.isDirectory() && !stat.isFile()) throw new Error('Unexpected dependency file type');
     const isRoot = path === root;
     entries.push([relative(root, path), isRoot ? 'directory' : String(stat.size), isRoot ? 'stable' : String(stat.mtimeNs),
-      isRoot ? 'stable' : String(stat.ctimeNs), String(stat.mode), link, isRoot ? String(stat.dev) : null, isRoot ? String(stat.ino) : null]);
+      String(stat.ctimeNs), String(stat.mode), link, isRoot ? String(stat.dev) : null, isRoot ? String(stat.ino) : null]);
     if (stat.isDirectory()) for (const name of readdirSync(path).sort((a, b) => a.localeCompare(b))) {
       if (isRoot && vitestCaches.has(name)) continue;
       walk(join(path, name));

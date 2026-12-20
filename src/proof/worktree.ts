@@ -93,7 +93,19 @@ export function outsideTriggerChanges(tree: Worktree, id: string): string[] {
 }
 
 export function dependenciesIntact(tree: Worktree): boolean {
-  try { return dependencyManifest(join(tree.path, 'node_modules')) === tree.dependencies; } catch { return false; }
+  try {
+    const root = join(tree.path, 'node_modules');
+    const removesCache = ['.vite', '.vite-temp'].some((name) => lstatSync(join(root, name), { throwIfNoEntry: false }) !== undefined);
+    const current = dependencyManifest(root);
+    if (current === tree.dependencies) return true;
+    if (!removesCache) return false;
+    const withoutRootCtime = (manifest: string) => {
+      const entries = JSON.parse(manifest) as unknown[][];
+      if (Array.isArray(entries[0]) && entries[0][0] === '') entries[0][3] = 'stable';
+      return JSON.stringify(entries);
+    };
+    return withoutRootCtime(current) === withoutRootCtime(tree.dependencies);
+  } catch { return false; }
 }
 
 export function trialSnapshot(tree: Worktree) {

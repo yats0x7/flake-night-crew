@@ -30,6 +30,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'fix-diff-'));
   const target = join(dir, 'target');
   mkdirSync(join(target, 'node_modules'), { recursive: true });
+  write(target, 'node_modules/dependency.js', 'export {};');
   git(target, 'init', '-q');
   write(target, '.gitignore', 'node_modules/\nignored/\n');
   write(target, 'src/app.ts', app);
