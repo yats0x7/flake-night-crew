@@ -13,7 +13,7 @@ export function triggerFiles(worktree: string, id: string): Map<string, string> 
     || !lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error('Missing regular trigger directory');
   const files = new Map<string, string>();
   function walk(path: string, prefix: string) {
-    for (const name of readdirSync(path).sort()) {
+    for (const name of readdirSync(path).sort((a, b) => a.localeCompare(b))) {
       const absolute = join(path, name);
       const relative = `${prefix}${name}`;
       const stat = lstatSync(absolute);

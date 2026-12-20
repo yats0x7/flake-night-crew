@@ -1,6 +1,6 @@
 import ts from 'typescript';
 
-export const testPath = (path: string) => /(?:^|\/)(?:test|tests|__tests__|spec|specs|__mocks__|test-utils)\/|\.(?:test|spec)\.[^.]+$/.test(path);
+export const testPath = (path: string) => /(?:(?:^|\/)(?:test|tests|__tests__|spec|specs|__mocks__|test-utils)\/|\.(?:test|spec)\.[^.]+$)/.test(path);
 export const codePath = (path: string) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(path);
 export const protectedPath = (path: string) => /(?:^|\/)(?:\.github|\.circleci|\.buildkite|\.gitlab|\.azure|ci|\.sonar|\.scannerwork)(?:\/|$)/i.test(path)
   || /(?:^|\/)(?:sonar[^/]*\.(?:properties|[jy]son|ya?ml)|\.gitlab-ci\.ya?ml|azure-pipelines[^/]*\.ya?ml|\.travis\.ya?ml|Jenkinsfile|package[^/]*\.json|bun\.lockb?|yarn\.lock|pnpm-(?:lock|workspace)\.ya?ml|npm-shrinkwrap\.json|\.(?:npmrc|yarnrc(?:\.yml)?|pnpmfile\.[cm]?js)|bunfig\.toml|deno\.jsonc?|deno\.lock|lerna\.json|rush\.json)$/i.test(path);

@@ -101,5 +101,5 @@ export function trialSnapshot(tree: Worktree) {
   if (flagged.size || git(tree.path, 'rev-parse', 'HEAD').trim() !== tree.commit) throw new Error('Trial changed Git metadata');
   const local = additions(tree.path).filter((path) => path !== 'node_modules' && !path.startsWith('node_modules/'));
   const staged = git(tree.path, 'diff', '--cached', '--raw', '-z', tree.commit, '--');
-  return JSON.stringify([staged, [...fileHashes(tree.path, new Set([...paths.keys(), ...local])).entries()].sort()]);
+  return JSON.stringify([staged, [...fileHashes(tree.path, new Set([...paths.keys(), ...local])).entries()].sort((a, b) => a[0].localeCompare(b[0]))]);
 }
