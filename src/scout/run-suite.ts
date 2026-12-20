@@ -26,7 +26,7 @@ type JsonReport = {
   testResults: { name: string; status: string; assertionResults: { status: SuiteTest['status'] }[] }[];
 };
 
-const reporter = fileURLToPath(new URL('./reporter.ts', import.meta.url));
+export const reporter = fileURLToPath(new URL('./reporter.ts', import.meta.url));
 const scratchDir = (dir: string) => resolve(dir, '.scout-suite');
 
 function killGroup(pid: number) {
@@ -44,7 +44,7 @@ export function cleanSuite(dir: string): void {
   rmSync(scratch, { recursive: true, force: true });
 }
 
-function readTests(target: string, output: string, evidenceFile: string, code: number): SuiteTest[] | undefined {
+export function readTests(target: string, output: string, evidenceFile: string, code: number): SuiteTest[] | undefined {
   try {
     const report = readJson<JsonReport>(output);
     const evidence = readJson<SuiteEvidence>(evidenceFile);

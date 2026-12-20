@@ -28,6 +28,16 @@ npm run night -- --target night-shop --hours 1
 
 Target names use lowercase letters, digits, and hyphens. The configured paths are relative to this project's root, not to the directory from which you launch the CLI.
 
+To check a hand-written trigger against Scout's latest evidence for a test, and optionally prove its fix:
+
+```sh
+npm run prove -- --target night-shop --test 'src/orders.test.ts > checkout > sells the last item only once' --trigger race --fix race
+```
+
+The command needs Scout to have recorded both a pass and a failure first. It leaves the detached worktree under `runs/<night-id>/worktrees/` with the trigger in `repro/<id>/` so it can be retained with the fix. Phase counts go to `night.log` and `events.jsonl`; raw trial artifacts go under `runs/<night-id>/proof/`. The fixture names resolve under `fixtures/`, not in the target checkout.
+
+The cart order fixture is for a whole-file run: Vitest's file sequencer cannot run a sibling test excluded by `-t`. In a worktree containing `repro/order/`, use `TRIGGER=on TRIGGER_MARKERS=/absolute/path/to/markers.log node node_modules/vitest/vitest.mjs run src/cart.test.ts --config repro/order/vitest.config.ts --configLoader=runner`. The single-test proof command will not accept this fixture for the cart test because the sibling that contaminates the cart is filtered out.
+
 Coverage is written to `coverage/lcov.info`. The step 0 experiments live in a separate package. To typecheck them and repeat the stock race proof:
 
 ```sh

@@ -1,0 +1,33 @@
+diff --git a/src/shop.ts b/src/shop.ts
+--- a/src/shop.ts
++++ b/src/shop.ts
+@@ -20,6 +20,8 @@ export interface CheckoutOptions {
+   couponCode?: string;
+ }
+ 
++const checkoutQueues = new WeakMap<MemoryStore, Promise<void>>();
++
+ export class Shop {
+   private readonly store: MemoryStore;
+   private readonly pay: Pay;
+@@ -53,6 +55,20 @@ export class Shop {
+   }
+ 
+   async checkout(cartId: string, options: CheckoutOptions): Promise<Order> {
++    // Serialize the stock check through the stock write for this store.
++    const previous = checkoutQueues.get(this.store);
++    const { promise, resolve } = Promise.withResolvers<void>();
++    checkoutQueues.set(this.store, promise);
++    try {
++      await previous;
++      return await this.checkoutWithStockLock(cartId, options);
++    } finally {
++      resolve();
++      if (checkoutQueues.get(this.store) === promise) checkoutQueues.delete(this.store);
++    }
++  }
++
++  private async checkoutWithStockLock(cartId: string, options: CheckoutOptions): Promise<Order> {
+     const cart = await this.getCart(cartId);
+     if (cart.length === 0) throw new ShopError(400, 'Cart is empty');
+ 

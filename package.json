@@ -6,6 +6,7 @@
   "engines": { "node": ">=22.18.0" },
   "scripts": {
     "night": "node src/night.ts",
+    "prove": "node src/prove.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage"
