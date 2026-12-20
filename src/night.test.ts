@@ -108,6 +108,16 @@ it('expires a night, persists partial stats, and never repeats a completed batch
   expect(lines(join(target, 'suite-started'))).toHaveLength(10);
 });
 
+it('runs the CLI when invoked through a symlinked path', () => {
+  const entry = fixtureCli(dir);
+  const symlink = join(dir, 'night-link.ts');
+  symlinkSync(entry, symlink);
+  const result = spawnSync(process.execPath, [symlink, '--target', 'missing-target'], { cwd: dir, encoding: 'utf8' });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Unknown target "missing-target"; add it to night.config.json');
+});
+
 it('rejects unknown CLI target names, including inherited object properties', () => {
   const entry = fileURLToPath(new URL('./night.ts', import.meta.url));
   for (const name of ['missing-target', 'constructor']) {

@@ -86,7 +86,16 @@ export async function runNight({ target, hours, root = resolve('runs'), command,
   }
 }
 
-if (fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? '')) {
+let isEntryPoint = false;
+if (process.argv[1]) {
+  try {
+    isEntryPoint = fileURLToPath(import.meta.url) === realpathSync(process.argv[1]);
+  } catch {
+    // The module can be imported or invoked with a path that no longer exists.
+  }
+}
+
+if (isEntryPoint) {
   try {
     const { target, hours } = parseNightArgs(process.argv.slice(2));
     await runNight({ target: configuredTarget(target), hours });
