@@ -6,6 +6,7 @@ import { diagnose } from './agents/detective.ts';
 import type { Diagnosis } from './agents/diagnosis.ts';
 import { verifyDiff, verifyFix, writeFix } from './agents/fixer.ts';
 import { checkGate, finishPublication, flakeId, openDraft } from './agents/gatekeeper-pr.ts';
+import type { PublishOptions } from './agents/gatekeeper-pr.ts';
 import { verifyTrigger, writeTrigger } from './agents/reproducer.ts';
 import type { AcceptedTrigger } from './agents/reproducer.ts';
 import type { WorkContext } from './agents/work-context.ts';
@@ -31,10 +32,18 @@ type State = { last?: string; diagnosis?: Diagnosis; trigger?: SavedTrigger;
   proof?: Extract<Awaited<ReturnType<typeof verifyFix>>, { verdict: 'proved' | 'inconclusive' }>;
   proofSnapshot?: string;
   draft?: ReturnType<typeof openDraft>; gate?: Awaited<ReturnType<typeof checkGate>>;
-  reason?: string; outcome?: Outcome };
-const workDir = (dir: string, runId: string) => join(dir, 'work-flake', runId);
+  reason?: string; outcome?: Outcome; before?: { failures: number; total: number } };
+export const workDir = (dir: string, runId: string) => join(dir, 'work-flake', runId);
 const checkpointPath = (dir: string, runId: string) => join(workDir(dir, runId), 'checkpoint.json');
 export const workCheckpoint = (dir: string, runId: string) => readJson<AgentWorkflowCheckpoint>(checkpointPath(dir, runId));
+
+// A proof kept by --no-publish, ready for `npm run open-pr`.
+export function savedPublication(dir: string, runId: string, testId: string, log: NightLog): PublishOptions | undefined {
+  const s = readJson<State>(join(workDir(dir, runId), 'state.json'));
+  if (s?.outcome?.verdict !== 'proved' || s.proof?.verdict !== 'proved' || !s.trigger || !s.diagnosis || !s.before) return;
+  return { tree: s.proof.tree, paths: s.proof.paths, log, records: { before: s.before, unfixedOn: s.trigger.unfixedOn,
+    fixedOn: s.proof.fixedOn, fixedNormal: s.proof.fixedNormal, diagnosis: s.diagnosis, test: selectTest(testId) } };
+}
 
 export async function workFlake({ flake, dir, target, workRoot, config, model, log, command, workerCommand, drain, publish = true,
   tools: w = workTools, afterCheckpoint }: Options): Promise<Outcome | undefined> {
@@ -58,7 +67,8 @@ export async function workFlake({ flake, dir, target, workRoot, config, model, l
   const fingerprint = runs.reverse().filter((run) => run.valid && run.commit === commit).flatMap((run) => run.tests)
     .find((test) => test.id === testId && test.status === 'failed' && test.error)?.error;
   if (!fingerprint || stats?.label !== 'flaky') return { verdict: 'needs_human', reason: 'Missing Scout evidence' };
-  const { failures, runs: total } = stats;
+  s.before ??= { failures: stats.failures, total: stats.runs };
+  const { failures, total } = s.before;
   const test = selectTest(testId);
   const context = (): WorkContext => ({ id: flakeId(testId), runId, target, commit, dir, workRoot, test, diagnosis: s.diagnosis!,
     assertion: fingerprint.assertion, config, log, command: workerCommand });

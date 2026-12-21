@@ -2,7 +2,7 @@
   "detectiveModel": "tirion:gpt-6-luna",
   "reporterModel": "tirion:gpt-6-luna",
   "tirionModel": "gpt-6.2-sol",
-  "nightSpendCapUsd": 3,
+  "nightSpendCapUsd": 2.5,
   "publish": true,
   "tirionCallEstimateUsd": 0.5,
   "workRoot": "../flake-night-work",

@@ -9,6 +9,7 @@
     "prove": "node src/prove.ts",
     "work": "node src/work.ts",
     "report": "node src/agents/reporter.ts",
+    "open-pr": "node src/publish.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage"

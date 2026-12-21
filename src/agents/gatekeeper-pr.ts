@@ -38,6 +38,9 @@ SonarQube: ${gate}
 A person should review and merge this PR. To rerun the forced proof for the selected test locally, run ${ticks} ${command} ${ticks} from the target checkout.\n`;
 }
 
+export const prTitle = (testId: string) => `Fix intermittent failure in ${line(testId.slice(testId.indexOf(' > ') + 3))}`;
+export const previewBody = (records: Records, inconclusive = false) => body(records, inconclusive ? inconclusiveGate : 'pending');
+
 // Use the target's origin, not gh's inferred default (which may be an upstream).
 function originRepo(remote: string) {
   const match = /^(?:https:\/\/|ssh:\/\/git@|git@)([\w.-]+)[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(remote);
@@ -90,14 +93,14 @@ async function waitForGate(gh: ReturnType<typeof github>, url: string, head: str
   return 'timed out';
 }
 
-type PublishOptions = { tree: Worktree; paths: string[]; records: Records; log: NightLog; inconclusive?: boolean };
+export type PublishOptions = { tree: Worktree; paths: string[]; records: Records; log: NightLog; inconclusive?: boolean };
 type Draft = { url: string; head: string; draft: boolean; repo: string };
 
 export function openDraft({ tree, paths, records, log, inconclusive }: PublishOptions): Draft {
   const id = flakeId(records.test.id);
   const branch = `flake/${id}`;
   const ref = `refs/heads/${branch}`;
-  const title = `Fix intermittent failure in ${line(records.test.id.slice(records.test.id.indexOf(' > ') + 3))}`;
+  const title = prTitle(records.test.id);
   const git = (...args: string[]) => publicationGit(tree.path, args);
   const repo = originRepo(git('remote', 'get-url', '--push', 'origin'));
   const gh = github(tree.path, repo);
