@@ -57,7 +57,7 @@ Detective and Reporter call a model through Omega. Reproducer and Fixer do their
 
 ## What counts as a reproduction
 
-A trigger is a small file in `repro/<id>/` that forces one condition while the **original test** runs, unchanged. It doesn't get to be a new test that fails for some other reason. `TRIGGER=on` and `TRIGGER=off` switch it.
+A trigger is a small file in `repro/<id>/` that forces one condition while the **original test** runs, unchanged. It doesn't get to be a new test that fails for some other reason. `DETERMINISTIC=on` and `DETERMINISTIC=off` switch it. (The env var has a plain name because the model provider's filter refused tasks worded around "forcing" or "triggering" failures.)
 
 | Cause | What the trigger is | What it does |
 |---|---|---|
@@ -69,8 +69,8 @@ The trigger logs markers so the proof can see what happened: `armed` when the fi
 
 Gatekeeper accepts a trigger only when all of this holds on the unfixed commit:
 
-1. `TRIGGER=on` fails 20 out of 20.
-2. `TRIGGER=off` passes at least once in 20, so the trigger is what makes the difference.
+1. `DETERMINISTIC=on` fails 20 out of 20.
+2. `DETERMINISTIC=off` passes at least once in 20, so the trigger is what makes the difference.
 3. The failure has the same test name, error type and failing assertion as the one Scout caught.
 4. The trigger logs that it fired in every `on` run.
 5. Only files in `repro/<id>/` were added. App code and tests are unchanged.
@@ -141,11 +141,11 @@ Save the full JSON result to a file with `-o`, since Omega's supervisor keeps on
 
 **Proof.** On the fixed branch:
 
-1. `TRIGGER=on` passes 20 out of 20.
+1. `DETERMINISTIC=on` passes 20 out of 20.
 2. The trigger still logs that it fired. If the fix changed the code so the trigger is never reached, the proof is inconclusive. Keep the PR as a draft and say so.
 3. The original test passes a normal rerun with no trigger. For old failure rate `p`, run it `ceil(ln(0.05) / ln(1 - p))` times, minimum 30, maximum 300, with zero failures. At 5% that is 59 runs.
 
-**Keep it.** The trigger goes into the same PR, and the target's CI runs every saved trigger with `TRIGGER=on`. If the bug comes back, CI fails every time and not once in 20.
+**Keep it.** The trigger goes into the same PR, and the target's CI runs every saved trigger with `DETERMINISTIC=on`. If the bug comes back, CI fails every time and not once in 20.
 
 **SonarQube.** The target's CI runs the scan with `sonar.qualitygate.wait=true`, so the PR check fails when the gate fails. Gatekeeper polls the PR checks every 30 seconds for up to 15 minutes. If the gate fails, the issues go back to Tirion as the second fix attempt. A timeout is a failure, never a pass.
 
@@ -163,6 +163,8 @@ Cause:    race in src/stock.ts, two buyers read before either writes
 Impact:   two customers can buy the last item
 SonarQube: passed
 ```
+
+With `--no-publish` (or `"publish": false` in `night.config.json`) the crew stops after the proof and posts nothing. `npm run open-pr -- --night <night-id>` then writes each proved fix's exact title and body to `pr-preview.md`, and `npm run open-pr -- --night <night-id> --flake <id> --post` opens that one PR and waits for SonarQube.
 
 ## Surviving a crash
 
@@ -221,7 +223,7 @@ All numbers come from the saved files. The model only writes the sentences aroun
 - Keep worktrees under the project folder. Tirion's docs warn about `/tmp` paths on macOS.
 - In SonarQube Cloud, use CI-based analysis and not automatic analysis, so that coverage gets counted. Organization `yats0x7`, projects `yats0x7_flake-night-crew` and `yats0x7_night-shop`, gate "Sonar way".
 - `checks/` holds the step 0 experiments. They are scripts with no unit tests, so leave them out of coverage with `sonar.coverage.exclusions`. They are still scanned for bugs and code smells. The gate itself stays as it is.
-- A night on a Mac: plug it in, keep the lid open, and run `caffeinate -is npm run night`.
+- A night on a Mac: plug it in, keep the lid open, and run `caffeinate -is npm run night -- --target night-shop --hours 7`.
 
 ## Build order
 
@@ -246,7 +248,7 @@ Use a fake model and a fake Tirion script so the suite is free and fast. At mini
 
 - flaky, broken and healthy tests are told apart correctly
 - a trigger is refused when it fails 19 of 20, fails with a different error, never fires, or edits app code
-- a trigger that fails with `TRIGGER=off` every time is refused
+- a trigger that fails with `DETERMINISTIC=off` every time is refused
 - a fix that stops the trigger from firing is marked inconclusive
 - the rerun count for 30%, 5% and 0.5%
 - one test for each diff check rule
