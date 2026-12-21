@@ -56,7 +56,7 @@ export function acquireNightLock(root: string): () => void {
   }
 }
 
-type NightState = { target: string; startedAt: number; endAt: number; batch: number; finished: boolean; pendingWork?: number; workBlocked?: boolean };
+type NightState = { target: string; startedAt: number; endAt: number; endedAt?: number; batch: number; finished: boolean; pendingWork?: number; workBlocked?: boolean };
 const statePath = (dir: string) => join(dir, 'night.json');
 
 export function saveNight(dir: string, state: NightState) {

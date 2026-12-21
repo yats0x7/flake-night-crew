@@ -3,6 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { detectiveModel } from './agents/detective.ts';
+import { reportNight } from './agents/reporter.ts';
 import { readJson } from './files.ts';
 import { cleanTrial } from './proof/trials.ts';
 import { configuredWorkRoot } from './proof/worktree.ts';
@@ -48,7 +49,7 @@ type NightOptions = {
   root?: string;
   command?: SuiteCommand;
   now?: () => number;
-  settings?: Partial<WorkerConfig> & { workRoot?: unknown; detectiveModel?: unknown };
+  settings?: Partial<WorkerConfig> & { workRoot?: unknown; detectiveModel?: unknown; reporterModel?: unknown };
   tools?: typeof workTools;
   scout?: typeof scoutRound;
 };
@@ -113,8 +114,10 @@ export async function runNight({ target, hours, root = resolve('runs'), command,
         saveNight(dir, state);
       }
       state.finished = now() >= state.endAt && !activeFlake(readQueue(dir));
+      state.endedAt = now();
       saveNight(dir, state);
       log('night', state.finished ? 'finished scouting' : 'stopped cleanly; can resume');
+      await reportNight({ dir, model: settings.reporterModel, config, command, log, now, projectRoot });
       return dir;
     } finally {
       stopHeartbeat();

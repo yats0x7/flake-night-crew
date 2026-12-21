@@ -8,6 +8,7 @@
     "night": "node src/night.ts",
     "prove": "node src/prove.ts",
     "work": "node src/work.ts",
+    "report": "node src/agents/reporter.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage"

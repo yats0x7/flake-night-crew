@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -92,8 +92,9 @@ it('expires a night, persists partial stats, and never repeats a completed batch
   const target = fakeTarget(dir);
   const root = join(dir, 'runs');
   let tick = 0;
-  const night = await runNight({ target, root, hours: 1, now: () => ++tick < 6 ? 1000 : 3_601_000 });
-  expect(readJson(join(night, 'night.json'))).toMatchObject({ finished: true });
+  const night = await runNight({ target, root, hours: 1, now: () => ++tick < 6 ? 1000 : 3_601_000, settings: { reporterModel: 'none' } });
+  expect(readJson(join(night, 'night.json'))).toMatchObject({ finished: true, endedAt: 3_601_000 });
+  expect(readFileSync(join(night, 'report.md'), 'utf8')).toContain('## What went wrong');
   expect(openResults(night).all().length).toBeLessThan(10);
   const log = () => {};
   const options = { target, dir: night, batch: 1, log, stopping: () => false };
@@ -108,7 +109,7 @@ it('expires a night, persists partial stats, and never repeats a completed batch
 
   const state = readJson<Parameters<typeof saveNight>[1]>(join(night, 'night.json'))!;
   saveNight(night, { ...state, finished: false });
-  expect(await runNight({ target, root, hours: 7, now: () => 3_601_000 })).toBe(night);
+  expect(await runNight({ target, root, hours: 7, now: () => 3_601_000, settings: { reporterModel: 'none' } })).toBe(night);
   expect(readJson(join(night, 'night.json'))).toMatchObject({ batch: 2, finished: true, endAt: state.endAt });
   expect(lines(join(target, 'suite-started'))).toHaveLength(10);
 });
@@ -150,7 +151,7 @@ it.each(['cap', 'failures'] as const)('works one oldest flake at a time, then sc
     }
     return write(...args);
   };
-  const night = await runNight({ target, root, hours: 1, now: () => clock, tools, async scout({ dir, batch }) {
+  const night = await runNight({ target, root, hours: 1, now: () => clock, tools, settings: { reporterModel: 'none' }, async scout({ dir, batch }) {
     nightDir = dir;
     calls.push(`scout:${batch}`);
     const queue = readQueue(dir);

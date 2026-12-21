@@ -1,5 +1,6 @@
 {
   "detectiveModel": "tirion:gpt-6-luna",
+  "reporterModel": "tirion:gpt-6-luna",
   "tirionModel": "gpt-6.2-sol",
   "nightSpendCapUsd": 3,
   "tirionCallEstimateUsd": 0.5,
