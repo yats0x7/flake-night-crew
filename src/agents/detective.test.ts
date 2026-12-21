@@ -99,6 +99,8 @@ it('checks exact JSON shape, line ranges, and evidence separators without reject
     ['invented.ts:2 stale read'], ['src/stock.ts:0 not a line'], ['src/stock.ts:1']]) {
     expect(() => validateDiagnosis(json({ evidence }), test.id, sources)).toThrow('file:line');
   }
+  expect(validateDiagnosis(json({ evidence: ['src/stock.ts:2 stale read', 'src/store.ts:40 keeps carts', 'no citation'] }), test.id, sources).evidence)
+    .toEqual(['src/stock.ts:2 stale read']);
   expect(() => validateDiagnosis(json({ extra: true }), test.id, sources)).toThrow('seven');
   expect(() => validateDiagnosis(json({ evidence: [] }), test.id, sources)).toThrow('citation');
   expect(() => validateDiagnosis('not JSON', test.id, sources)).toThrow('valid JSON');

@@ -93,14 +93,17 @@ export function validateDiagnosis(text: string, id: string, files: Source[]): Di
     throw new Error('Diagnosis must contain exactly the seven requested fields');
   }
   if (!diagnosis.evidence.length && diagnosis.cause !== 'unknown') throw new Error('Include at least one evidence citation');
-  for (const evidence of diagnosis.evidence) {
+  // A citation of a file outside the excerpts can't be checked here, so drop it rather than lose a sound diagnosis.
+  const checked = diagnosis.evidence.filter((evidence) => {
     const citation = /^(.+?):([1-9]\d*)(?:-([1-9]\d*))?(?::\s*| -\s*|—\s*|\s+)(\S.*)/s.exec(evidence);
     const start = citation && Number(citation[2]);
     const end = citation?.[3] ? Number(citation[3]) : start;
-    if (!citation || end! < start! || !files.some(({ file, lines }) => file === citation[1] && end! <= lines.length)) {
-      throw new Error('Each evidence item must start with an existing file:line from the supplied excerpts, followed by an explanation');
-    }
+    return Boolean(citation) && end! >= start! && files.some(({ file, lines }) => file === citation![1] && end! <= lines.length);
+  });
+  if (diagnosis.evidence.length && !checked.length) {
+    throw new Error('Each evidence item must start with an existing file:line from the supplied excerpts, followed by an explanation');
   }
+  diagnosis.evidence = checked;
   return diagnosis;
 }
 
