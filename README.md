@@ -38,6 +38,8 @@ The command needs Scout to have recorded both a pass and a failure first. It lea
 
 The cart order fixture is for a whole-file run: Vitest's file sequencer cannot run a sibling test excluded by `-t`. In a worktree containing `repro/order/`, use `TRIGGER=on TRIGGER_MARKERS=/absolute/path/to/markers.log node node_modules/vitest/vitest.mjs run src/cart.test.ts --config repro/order/vitest.config.ts --configLoader=runner`. The single-test proof command will not accept this fixture for the cart test because the sibling that contaminates the cart is filtered out.
 
+`npm run work` publishes a proved fix and its saved trigger to the target's GitHub `origin`. It uses the target's Git author configuration and the GitHub CLI's stored login. It opens or reuses a draft and marks it ready only when the SonarQube check passes; a failed or timed-out gate leaves it in draft with `needs-human`. Review and merge are manual.
+
 Coverage is written to `coverage/lcov.info`. The step 0 experiments live in a separate package. To typecheck them and repeat the stock race proof:
 
 ```sh

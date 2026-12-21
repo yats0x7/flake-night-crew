@@ -107,10 +107,11 @@ export function trialRunner(options: Options): TrialRunner {
   return async (phase, count, mode) => {
     mkdirSync(options.dir, { recursive: true });
     const phaseDir = mkdtempSync(join(resolve(options.dir), `${phase}-`));
+    const intact = !tree || dependenciesIntact(tree);
     const current = snapshot();
     if (!initialized) { baseline = current; initialized = true; }
     let reason = baseline === undefined || current !== baseline ? 'Could not verify worktree before trials' : undefined;
-    if (tree && !dependenciesIntact(tree)) reason = 'Trial phase changed node_modules';
+    if (!intact) reason = 'Trial phase changed node_modules';
     const trials: Trial[] = [];
     let next = 0;
     // With integrity checks enabled, only one trial may touch this checkout at a time.

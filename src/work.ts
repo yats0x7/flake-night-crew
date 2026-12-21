@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseDiagnosis } from './agents/diagnosis.ts';
 import { fix } from './agents/fixer.ts';
+import { flakeId, publishProvedFix } from './agents/gatekeeper-pr.ts';
 import { reproduce } from './agents/reproducer.ts';
 import type { WorkContext } from './agents/work-context.ts';
 import { readJson } from './files.ts';
@@ -46,13 +47,20 @@ export async function runWork(args: ReturnType<typeof parseWorkArgs>, root = pro
     const log = (agent: string, text: string) => emit(agent, text.replace(/\b(?:gh[pousr]_\w+|github_pat_\w+|sk-[\w-]+)\b/g, '[redacted]'));
     const stopHeartbeat = startHeartbeat(log);
     try {
-      const id = createHash('sha256').update(test.id).digest('hex').slice(0, 12);
+      const id = flakeId(test.id);
       const context: WorkContext = { id, runId: randomUUID(), target, commit, dir, workRoot, test, diagnosis, assertion: fingerprint.assertion, config, log, command };
       log('scout', `${test.id} failed ${failures} of ${total} runs on ${commit}`);
       log('detective', `cause ${diagnosis.cause}, bug is in the ${diagnosis.bugIsIn}`);
       const trigger = await reproduce(context, fingerprint);
       const result = trigger.verdict === 'accepted' ? await fix(context, trigger, failureRate) : trigger;
       log('work', `${result.verdict}${'reason' in result ? `: ${result.reason}` : ''}${'tree' in result ? `; ${result.tree.path}` : ''}`);
+      if (trigger.verdict === 'accepted' && result.verdict === 'proved') {
+        const { tree, paths, fixedOn, fixedNormal } = result;
+        const publication = await publishProvedFix({ tree, paths, log, records: {
+          before: { failures, total }, unfixedOn: trigger.unfixedOn, fixedOn, fixedNormal, diagnosis, test,
+        } });
+        return { ...result, publication };
+      }
       return result;
     } catch (error) {
       log('work', `error: ${error instanceof Error ? error.message : String(error)}`);
@@ -67,7 +75,8 @@ export async function runWork(args: ReturnType<typeof parseWorkArgs>, root = pro
 
 export async function main(args: string[]): Promise<number> {
   try {
-    return (await runWork(parseWorkArgs(args))).verdict === 'proved' ? 0 : 1;
+    const result = await runWork(parseWorkArgs(args));
+    return result.verdict === 'proved' && 'publication' in result && result.publication.gate === 'passed' ? 0 : 1;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     return 1;

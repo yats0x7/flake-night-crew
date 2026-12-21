@@ -1,6 +1,7 @@
 import { cpSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkDiff } from '../proof/diff-check.ts';
+import type { PhaseCounts } from '../proof/check-trigger.ts';
 import { proveFix } from '../proof/prove-fix.ts';
 import { sameTrigger, triggerFiles } from '../proof/trigger-files.ts';
 import { createWorktree, resetWorktree } from '../proof/worktree.ts';
@@ -9,7 +10,8 @@ import type { AcceptedTrigger, StoppedWork } from './reproducer.ts';
 import { attemptTools, diagnosisText, workerSafety } from './work-context.ts';
 import type { WorkContext } from './work-context.ts';
 
-type FixResult = StoppedWork | ({ verdict: 'proved'; capped: boolean } | { verdict: 'inconclusive'; reason: string }) & { tree: Worktree };
+type FixResult = StoppedWork | ({ verdict: 'proved'; capped: boolean; paths: string[]; fixedOn: PhaseCounts; fixedNormal: PhaseCounts }
+  | { verdict: 'inconclusive'; reason: string }) & { tree: Worktree };
 
 function taskText(context: WorkContext, previous: string) {
   const { diagnosis, id } = context;
@@ -32,7 +34,7 @@ export async function fix(context: WorkContext, trigger: AcceptedTrigger, failur
         { recursive: true, force: false, errorOnExist: true });
     };
     copy();
-    const { worker, run, phaseLog } = attemptTools(context, tree, `fix-${attempt}`);
+    const { worker, run, phaseLog, phase } = attemptTools(context, tree, `fix-${attempt}`);
     const result = await worker(taskText(context, reason), () => { resetWorktree(tree); copy(); });
     if (result.verdict === 'stop') return { verdict: 'stopped', reason: result.reason };
     reason = result.reason;
@@ -47,7 +49,9 @@ export async function fix(context: WorkContext, trigger: AcceptedTrigger, failur
         if (after.verdict === 'rejected') reason = after.reason;
         else if (proof.verdict !== 'failed') {
           context.log('gatekeeper', `fix ${proof.verdict}${'reason' in proof ? `: ${proof.reason}` : proof.capped ? ' (normal reruns capped)' : ''}`);
-          return proof.verdict === 'proved' ? { ...proof, tree } : { verdict: 'inconclusive', reason: proof.reason, tree };
+          return proof.verdict === 'proved'
+            ? { ...proof, tree, paths: after.paths, fixedOn: phase('fixed-on'), fixedNormal: phase('fixed-normal') }
+            : { verdict: 'inconclusive', reason: proof.reason, tree };
         } else reason = proof.reason;
       } else reason = checked.reason;
     }

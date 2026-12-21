@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { PhaseLog } from '../proof/check-trigger.ts';
+import type { PhaseCounts, PhaseLog } from '../proof/check-trigger.ts';
 import { trialRunner } from '../proof/trials.ts';
 import type { TestSelection } from '../proof/trials.ts';
 import type { NightLog } from '../log.ts';
@@ -24,13 +24,21 @@ export function attemptTools(context: WorkContext, tree: Worktree, attemptId: st
   const cwd = tree.path;
   const id = `${context.runId}-${attemptId}`;
   const counts: string[] = [];
-  const phaseLog: PhaseLog = (phase, { total, passed, failed, invalid, fired }) => {
+  const phases = new Map<string, PhaseCounts>();
+  const phaseLog: PhaseLog = (phase, summary) => {
+    phases.set(phase, summary);
+    const { total, passed, failed, invalid, fired } = summary;
     const line = `${phase}: ${passed}/${total} passed, ${failed}/${total} failed, ${invalid}/${total} invalid, ${fired}/${total} fired`;
     counts.push(line);
     context.log('gatekeeper', line);
   };
   return {
     counts, phaseLog,
+    phase(name: string): PhaseCounts {
+      const summary = phases.get(name);
+      if (!summary) throw new Error(`Missing proof record for ${name}`);
+      return summary;
+    },
     run: trialRunner({ tree, worktree: cwd, dir: join(context.dir, 'proof', id), test: context.test, trigger: context.id }),
     worker: (task: string, resetForRetry: () => void) => runTirion({ cwd,
       task, id, dir: context.dir,

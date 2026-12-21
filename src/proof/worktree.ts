@@ -104,7 +104,11 @@ export function dependenciesIntact(tree: Worktree): boolean {
       if (Array.isArray(entries[0]) && entries[0][0] === '') entries[0][3] = 'stable';
       return JSON.stringify(entries);
     };
-    return withoutRootCtime(current) === withoutRootCtime(tree.dependencies);
+    if (withoutRootCtime(current) !== withoutRootCtime(tree.dependencies)) return false;
+    // Removing the cache itself changes the dependency root's ctime. Keep
+    // the verified post-cleanup baseline for the next diff or proof phase.
+    tree.dependencies = current;
+    return true;
   } catch { return false; }
 }
 

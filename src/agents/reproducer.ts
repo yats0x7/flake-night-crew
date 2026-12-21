@@ -1,5 +1,6 @@
 import type { ErrorFingerprint } from '../classify.ts';
 import { checkTrigger } from '../proof/check-trigger.ts';
+import type { PhaseCounts } from '../proof/check-trigger.ts';
 import { sameTrigger, triggerFiles } from '../proof/trigger-files.ts';
 import { triggerAllowedModules, triggerConfigKeys, triggerFilesystemModules, triggerTestConfigKeys } from '../proof/trigger-policy.ts';
 import { createWorktree, outsideTriggerChanges, resetWorktree } from '../proof/worktree.ts';
@@ -7,7 +8,7 @@ import type { Worktree } from '../proof/worktree.ts';
 import { attemptTools, diagnosisText, workerSafety } from './work-context.ts';
 import type { WorkContext } from './work-context.ts';
 
-export type AcceptedTrigger = { verdict: 'accepted'; tree: Worktree; files: Map<string, string> };
+export type AcceptedTrigger = { verdict: 'accepted'; tree: Worktree; files: Map<string, string>; unfixedOn: PhaseCounts };
 export type StoppedWork = { verdict: 'needs_human' | 'stopped'; reason: string };
 
 function taskText(context: WorkContext, fingerprint: ErrorFingerprint, previous: string) {
@@ -35,7 +36,7 @@ export async function reproduce(context: WorkContext, fingerprint: ErrorFingerpr
   for (let attempt = 1; attempt <= 3; attempt++) {
     context.log('reproducer', `writing trigger, attempt ${attempt}/3`);
     const tree = createWorktree(context.dir, `${context.id}-trigger`, context.target, context.commit, context.workRoot);
-    const { worker, run, counts, phaseLog } = attemptTools(context, tree, `repro-${attempt}`);
+    const { worker, run, counts, phaseLog, phase } = attemptTools(context, tree, `repro-${attempt}`);
     const result = await worker(taskText(context, fingerprint, reason), () => resetWorktree(tree));
     if (result.verdict === 'stop') return { verdict: 'stopped', reason: result.reason };
     reason = result.reason;
@@ -56,7 +57,7 @@ export async function reproduce(context: WorkContext, fingerprint: ErrorFingerpr
       const check = await checkTrigger({ run, fingerprint, changes, log: phaseLog });
       if (check.verdict === 'accepted' && files) {
         context.log('gatekeeper', 'trigger accepted');
-        return { verdict: 'accepted', tree, files };
+        return { verdict: 'accepted', tree, files, unfixedOn: phase('unfixed-on') };
       }
       reason = check.verdict === 'refused' ? check.reason : 'Trigger files not verified';
     }

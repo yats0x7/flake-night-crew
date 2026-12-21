@@ -8,12 +8,13 @@ import { dependenciesIntact } from './worktree.ts';
 import type { Worktree } from './worktree.ts';
 
 type Options = { tree: Worktree; id: string; trigger: Map<string, string>; bugIsIn: 'app' | 'test'; testFile: string };
-type DiffCheck = { verdict: 'accepted'; files: number; lines: number } | { verdict: 'rejected'; reason: string };
+type DiffCheck = { verdict: 'accepted'; files: number; lines: number; paths: string[] } | { verdict: 'rejected'; reason: string };
 const reproPath = (path: string) => path === 'repro' || path.startsWith('repro/');
 
 export function checkDiff({ tree, id, trigger, bugIsIn, testFile }: Options): DiffCheck {
   const { path: cwd, commit } = tree;
   const reject = (reason: string): DiffCheck => ({ verdict: 'rejected', reason });
+  if (!dependenciesIntact(tree)) return reject('Fix changed node_modules');
   const { paths: baseline, flagged } = trackedFiles(cwd, commit);
   if (flagged.size) return reject(`Fix changed Git index flags: ${[...flagged].join(', ')}`);
   if (git(cwd, 'rev-parse', 'HEAD').trim() !== commit) return reject('Fix changed HEAD');
@@ -34,7 +35,6 @@ export function checkDiff({ tree, id, trigger, bugIsIn, testFile }: Options): Di
   }
   if ([...tracked.keys(), ...staged, ...additions.filter((path) => !trigger.has(path))].some(reproPath)) return reject('Fix changed repro/');
   if (staged.length) return reject('Fix staged changes; leave them in the working tree for review');
-  if (!dependenciesIntact(tree)) return reject('Fix changed node_modules');
   const paths = [...new Set([...tracked.keys(), ...additions.filter((path) => !trigger.has(path))])];
   if (!paths.length) return reject('Fix did not change any files');
   if (paths.length > 3) return reject(`Fix changes ${paths.length} files; limit is 3`);
@@ -60,5 +60,5 @@ export function checkDiff({ tree, id, trigger, bugIsIn, testFile }: Options): Di
     if (path !== testFile && !testPath(path) && !configFile && before !== after) appChanged = true;
   }
   if (bugIsIn === 'app' && !appChanged) return reject('Diagnosis is in the app; fix must change application code, not only tests or config');
-  return { verdict: 'accepted', files: paths.length, lines };
+  return { verdict: 'accepted', files: paths.length, lines, paths };
 }

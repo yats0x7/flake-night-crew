@@ -47,17 +47,17 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 it('allows a focused test setup edit or an app fix; excludes the accepted trigger from size', () => {
   edit(testFile, config.replace('verify([])', 'verify(Array.of())'));
-  expect(review()).toEqual({ verdict: 'accepted', files: 1, lines: 2 });
+  expect(review()).toEqual({ verdict: 'accepted', files: 1, lines: 2, paths: [testFile] });
   expect(review('app')).toMatchObject({ verdict: 'rejected', reason: expect.stringContaining('application code') });
   edit('README.md', 'not an app fix');
   expect(review('app').verdict).toBe('rejected');
   edit('src/app.ts', 'export const items = new Map();\n');
-  expect(review('app')).toEqual({ verdict: 'accepted', files: 3, lines: 5 });
+  expect(review('app')).toEqual({ verdict: 'accepted', files: 3, lines: 5, paths: ['src/app.ts', testFile, 'README.md'] });
 });
 
 it('treats src/config.ts as application code, not repository configuration', () => {
   edit('src/config.ts', 'export const setting = true;');
-  expect(review('app')).toEqual({ verdict: 'accepted', files: 1, lines: 1 });
+  expect(review('app')).toEqual({ verdict: 'accepted', files: 1, lines: 1, paths: ['src/config.ts'] });
 });
 
 it.each(['repro/order/vitest.config.ts', 'repro/order/nested/trigger.ts', 'repro/other.ts', 'repro/order/additional.ts'])('rejects edits to %s', (path) => {
@@ -111,7 +111,7 @@ it.each(['.github/workflows/ci.yml', 'ci/build.sh', '.gitlab-ci.yml', 'sonar-pro
 
 it('counts untracked and ignored additions and uses both sides of a line replacement', () => {
   edit('src/app.ts', `${app.trim()}\n${'// added\n'.repeat(80)}`);
-  expect(review()).toEqual({ verdict: 'accepted', files: 1, lines: 80 });
+  expect(review()).toEqual({ verdict: 'accepted', files: 1, lines: 80, paths: ['src/app.ts'] });
   edit('src/app.ts', `export const items = null;\n${'// added\n'.repeat(79)}`);
   rejected('more than 80 lines');
   edit('src/app.ts', 'export const items = null;');

@@ -112,8 +112,30 @@ it('removes Vitest caches before dependency checks while checking every other de
   }
   expect(dependenciesIntact(tree)).toBe(true);
   expect(readdirSync(join(tree.path, 'node_modules')).filter((name) => ['.vite', '.vite-temp'].includes(name))).toEqual([]);
+  expect(dependenciesIntact(tree)).toBe(true); // still intact on the next check, with no caches left
   writeFileSync(join(tree.path, 'node_modules/local'), 'changed');
   expect(dependenciesIntact(tree)).toBe(false);
+});
+
+it('cleans up caches at the start and end of each proof phase', async () => {
+  const target = join(dir, 'target');
+  mkdirSync(join(target, 'node_modules'), { recursive: true });
+  writeFileSync(join(target, test.file), 'before');
+  git(target, 'init', '-q');
+  git(target, 'add', '.');
+  git(target, '-c', 'user.name=Proof', '-c', 'user.email=proof@example.test', 'commit', '-qm', 'Seed', '--no-gpg-sign');
+  const tree = createWorktree(join(dir, 'night'), 'demo', target, 'HEAD', join(dir, 'trees'));
+  const cache = 'node_modules/.vite';
+  const script = `import { existsSync, mkdirSync } from 'node:fs';
+    if (existsSync('${cache}')) process.exit(12);
+    mkdirSync('${cache}');\n${fake}`;
+  const run = trialRunner({ tree, worktree: tree.path, dir: artifacts, test, trigger: 'demo',
+    command: { file: process.execPath, args: ['--input-type=module', '-e', script, '--', 'pass', 'none'] } });
+  for (const phase of ['fixed-on', 'fixed-normal']) {
+    mkdirSync(join(tree.path, cache));
+    expect(await run(phase, 1, 'none')).toEqual([{ outcome: 'pass', markers: [] }]);
+    expect(readdirSync(join(tree.path, 'node_modules'))).toEqual([]);
+  }
 });
 
 it.each(['sample.test.ts', 'node_modules/local', 'new-app.ts'])('invalidates a trial that changes %s', async (path) => {

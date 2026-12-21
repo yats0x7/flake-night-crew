@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { parseDiagnosis } from './agents/diagnosis.ts';
+import { publishProvedFix } from './agents/gatekeeper-pr.ts';
 import { writeJson } from './files.ts';
 import { git } from './git.ts';
 import { trialRunner } from './proof/trials.ts';
@@ -10,6 +11,8 @@ import type { Trial } from './proof/trials.ts';
 import { main, parseWorkArgs, runWork } from './work.ts';
 
 vi.mock('./proof/trials.ts', async (original) => ({ ...await original<typeof import('./proof/trials.ts')>(), trialRunner: vi.fn() }));
+
+vi.mock('./agents/gatekeeper-pr.ts', async (original) => ({ ...await original<typeof import('./agents/gatekeeper-pr.ts')>(), publishProvedFix: vi.fn() }));
 
 let root: string;
 let target: string;
@@ -26,6 +29,7 @@ const pass: Trial = { outcome: 'pass', markers: ['armed', 'deadline', 'late'] };
 
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.mocked(publishProvedFix).mockResolvedValue({ url: 'https://github.com/example/shop/pull/1', gate: 'passed' });
   root = realpathSync(mkdtempSync(join(tmpdir(), 'work-test-')));
   target = join(root, 'target');
   workRoot = realpathSync(mkdtempSync(join(tmpdir(), 'work-test-trees-')));
@@ -117,6 +121,23 @@ it('logs the proof, retries a rejected fix with a fresh copy, and never sends fi
   expect(readFileSync(join(target, 'app.ts'), 'utf8')).toContain('broken = true');
   expect(readFileSync(join(night, 'night.log'), 'utf8')).toContain('fixed-normal: 59/59 passed');
   expect(readFileSync(join(night, 'events.jsonl'), 'utf8')).toContain('fix proved');
+  expect(publishProvedFix).toHaveBeenCalledOnce();
+  expect(publishProvedFix).toHaveBeenCalledWith(expect.objectContaining({ paths: ['app.ts'], records: expect.objectContaining({
+    before: { failures: 1, total: 20 }, unfixedOn: expect.objectContaining({ failed: 20, total: 20 }),
+    fixedOn: expect.objectContaining({ passed: 20, total: 20 }), fixedNormal: expect.objectContaining({ passed: 59, total: 59 }),
+  }) }));
+});
+
+it('accepts a fix when the worker leaves both Vitest caches behind', async () => {
+  trials();
+  const result = await runWork(args, root, worker(`if (!repro) for (const name of ['.vite', '.vite-temp']) {
+    const cache = 'node_modules/' + name;
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(cache + '/generated.js', 'cache');
+  }`));
+  expect(result).toMatchObject({ verdict: 'proved', publication: { gate: 'passed' } });
+  expect(prompts()).toHaveLength(2);
+  if (result.verdict === 'proved') expect(readdirSync(join(result.tree.path, 'node_modules'))).toEqual([]);
 });
 
 it('stops after three refused reproductions, with refusal reasons and phase counts in retries', async () => {
@@ -144,6 +165,7 @@ it('keeps an inconclusive candidate without claiming proof or spending on anothe
   expect(result).toMatchObject({ verdict: 'inconclusive', reason: 'Trigger still fired only 0 of 20 times; normal rerun passed 59 of 59' });
   expect(prompts()).toHaveLength(2);
   expect(readdirSync(join(workRoot, 'scout'))).toHaveLength(2);
+  expect(publishProvedFix).not.toHaveBeenCalled();
 });
 
 it('refuses reproduction without a valid config and forwards zero trial counts', async () => {
