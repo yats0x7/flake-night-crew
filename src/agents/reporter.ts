@@ -96,7 +96,7 @@ function toTestFact(flake: QueueFact, state: SavedWork | undefined, stats: Stats
 type Problem = { time: string; what: string; test: string; reason: string };
 
 function cleanProblemText(text: string, runIds: string[]): string {
-  return text
+  const cleaned = text
     .replace(/\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\b/gi, '')
     .replace(/\b\d+\s*(?:\/|of)\s*\d+\b/gi, '')
     .replace(/\b\d+\s*(?:USD\s+micros?|micros?|runs?|tests?|files?|lines?|attempts?)\b/gi, '')
@@ -105,10 +105,40 @@ function cleanProblemText(text: string, runIds: string[]): string {
     .replace(/\b(?:exit|signal)=\s*[^,;)]*/gi, '')
     .replace(/\bnight spend\b[^;,.]*/gi, '')
     .replace(new RegExp(runIds.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') || '(?!)', 'g'), '')
-    .replace(/[\s,;:()/-]+$/g, '')
-    .replace(/^[\s,;:()/-]+/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+    .replace(/\s{2,}/g, ' ');
+  const trimChars = ',;:()/-';
+  const shouldTrim = (char: string) => char.trim().length === 0 || trimChars.includes(char);
+  let start = 0;
+  let end = cleaned.length;
+  while (start < end && shouldTrim(cleaned[start]!)) start++;
+  while (end > start && shouldTrim(cleaned[end - 1]!)) end--;
+  return cleaned.slice(start, end).trim();
+}
+
+function logLineParts(line: string): { hour: string; minute: string; message: string } | undefined {
+  let cursor = 0;
+  while (cursor < line.length && !/\s/.test(line[cursor]!)) cursor++;
+  if (cursor === line.length) return;
+  const timestamp = line.slice(0, cursor);
+  const stamp = /^\d{4}-\d\d-\d\dT(\d\d):(\d\d)[^\s]*$/.exec(timestamp);
+  if (!stamp) return;
+  while (cursor < line.length && /\s/.test(line[cursor]!)) cursor++;
+  const agentStart = cursor;
+  while (cursor < line.length && !/\s/.test(line[cursor]!)) cursor++;
+  if (cursor === agentStart || cursor === line.length) return;
+  while (cursor < line.length && /\s/.test(line[cursor]!)) cursor++;
+  return { hour: stamp[1]!, minute: stamp[2]!, message: line.slice(cursor) };
+}
+
+function workEvent(message: string): { test: string; status: string; reason: string } | undefined {
+  for (let colon = message.indexOf(':'); colon >= 0; colon = message.indexOf(':', colon + 1)) {
+    const test = message.slice(0, colon);
+    const rest = message.slice(colon + 1).trimStart();
+    for (const status of ['needs_human', 'stopped', 'proved']) {
+      if (rest === status) return { test, status, reason: '' };
+      if (rest.startsWith(`${status}:`)) return { test, status, reason: rest.slice(status.length + 1).trimStart() };
+    }
+  }
 }
 
 function logProblems(dir: string, flakes: QueueFact[]): string[] {
@@ -121,18 +151,18 @@ function logProblems(dir: string, flakes: QueueFact[]): string[] {
     events.push({ time, what, test, reason });
   };
   for (const line of (readText(join(dir, 'night.log')) ?? '').split(/\r?\n/)) {
-    const match = /^(\d{4}-\d\d-\d\dT(\d\d):(\d\d)[^\s]*)\s+\S+\s+(.*)$/.exec(line);
-    if (!match) continue;
-    const [, , hh, mm, message] = match;
-    const time = `${hh}:${mm}`;
+    const parts = logLineParts(line);
+    if (!parts) continue;
+    const { hour, minute, message } = parts;
+    const time = `${hour}:${minute}`;
     for (const [runId, testId] of byRun) if (message.includes(runId)) currentTest = testId;
 
-    const work = /^(.+?):\s*(needs_human|stopped|proved)(?::\s*(.*))?$/.exec(message);
+    const work = workEvent(message);
     if (work) {
-      currentTest = work[1];
-      const reason = work[3] || 'work needs human review';
-      if (work[2] === 'needs_human') add(time, 'needs human', currentTest, reason);
-      else if (work[2] === 'stopped') {
+      currentTest = work.test;
+      const reason = work.reason || 'work needs human review';
+      if (work.status === 'needs_human') add(time, 'needs human', currentTest, reason);
+      else if (work.status === 'stopped') {
         if (/spend cap reached/i.test(reason)) add(time, 'spend cap', 'night', 'night spend cap reached');
         else if (/three consecutive failed tirion calls/i.test(reason)) add(time, 'three-failure stop', 'night', 'three consecutive worker failures');
         else if (/timeout|timed out/i.test(reason)) add(time, 'timeout', currentTest, 'worker did not finish before the timeout');
@@ -214,7 +244,13 @@ export function gatherReportFacts(dir: string, now = Date.now()): ReportFacts {
 }
 
 function parseModelText(text: string): ReportText {
-  const source = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  let source = text.trim();
+  if (source.startsWith('```')) {
+    source = source.slice(3);
+    if (source.slice(0, 4).toLowerCase() === 'json') source = source.slice(4);
+    source = source.trimStart();
+  }
+  if (source.endsWith('```')) source = source.slice(0, -3).trimEnd();
   const value = JSON.parse(source) as Record<string, unknown>;
   if (!value || Array.isArray(value) || typeof value !== 'object' || Object.keys(value).length !== textKeys.length
     || !textKeys.every((key) => typeof value[key] === 'string')) throw new Error('Reply must contain exactly the six report sentences');
@@ -313,13 +349,29 @@ export async function reportNight(options: ReporterOptions): Promise<string> {
   return report;
 }
 
-export function parseReportArgs(args: string[]): { night: string } {
+export function parseReportArgs(args: string[]): { night?: string } {
   const { values } = parseArgs({ args, options: { night: { type: 'string' } }, strict: true });
   const night = values.night;
-  if (!night || !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(night) || night.includes('..')) {
+  if (night !== undefined && (!night || !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(night) || night.includes('..'))) {
     throw new Error('Usage: npm run report -- --night <night-id>');
   }
   return { night };
+}
+
+export function resolveReportNight(root: string, requestedNight?: string): string {
+  const entries = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  if (requestedNight !== undefined) {
+    const entry = entries.find(({ name }) => name === requestedNight);
+    if (!entry || !readJson(join(root, entry.name, 'night.json'))) throw new Error(`Unknown night "${requestedNight}"`);
+    return join(root, entry.name);
+  }
+  const latest = entries.flatMap((entry) => {
+    const state = readJson<NightState>(join(root, entry.name, 'night.json'));
+    return state && typeof state.startedAt === 'number' && Number.isFinite(state.startedAt)
+      ? [{ entry, startedAt: state.startedAt }] : [];
+  }).sort((a, b) => b.startedAt - a.startedAt)[0];
+  if (!latest) throw new Error('No nights found in runs/');
+  return join(root, latest.entry.name);
 }
 
 const isEntryPoint = process.argv[1] && (() => {
@@ -328,8 +380,7 @@ const isEntryPoint = process.argv[1] && (() => {
 if (isEntryPoint) {
   try {
     const { night } = parseReportArgs(process.argv.slice(2));
-    const dir = join(repositoryRoot, 'runs', night);
-    if (!readJson(join(dir, 'night.json'))) throw new Error(`Unknown night "${night}"`);
+    const dir = resolveReportNight(join(repositoryRoot, 'runs'), night);
     const settings = readJson<Record<string, unknown>>(join(repositoryRoot, 'night.config.json')) ?? {};
     await reportNight({ dir, model: settings.reporterModel, config: workerConfig(settings), projectRoot: repositoryRoot,
       log: createNightLog(dir) });

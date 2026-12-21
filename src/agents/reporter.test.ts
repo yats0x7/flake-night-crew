@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { writeJson } from '../files.ts';
 import { saveQueue } from '../queue.ts';
-import { reportNight, gatherReportFacts, parseReportArgs } from './reporter.ts';
+import { reportNight, gatherReportFacts, parseReportArgs, resolveReportNight } from './reporter.ts';
 
 let dir: string;
 const response = (headline: string) => JSON.stringify({ headline, needsYou: 'Review the saved evidence.',
@@ -148,9 +148,22 @@ it('uses the reporter worker build model and passes facts JSON only', async () =
 it('validates on-demand night names and accepts generated timestamp-style IDs', () => {
   expect(parseReportArgs(['--night', '2026-12-22T23-40-03+05-30-123'])).toEqual({ night: '2026-12-22T23-40-03+05-30-123' });
   expect(parseReportArgs(['--night=night-12'])).toEqual({ night: 'night-12' });
+  expect(parseReportArgs([])).toEqual({ night: undefined });
   for (const id of ['../escape', '..', 'a/../b', 'night name', '']) {
     expect(() => parseReportArgs(['--night', id])).toThrow('Usage:');
   }
+});
+
+it('rejects an unknown night instead of constructing its path from the requested name', () => {
+  expect(() => resolveReportNight(dir, 'unknown-night')).toThrow('Unknown night "unknown-night"');
+});
+
+it('uses the newest listed night when no night is requested', () => {
+  mkdirSync(join(dir, 'older-night'));
+  mkdirSync(join(dir, 'newer-night'));
+  writeJson(join(dir, 'older-night', 'night.json'), { startedAt: 1_000 });
+  writeJson(join(dir, 'newer-night', 'night.json'), { startedAt: 2_000 });
+  expect(resolveReportNight(dir)).toBe(join(dir, 'newer-night'));
 });
 
 it('uses historical Scout runs when stats have moved to a different commit', () => {
