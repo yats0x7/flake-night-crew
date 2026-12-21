@@ -69,8 +69,23 @@ export function detectiveSources({ target, commit, test }: DetectiveInput): Sour
 const keys = ['testId', 'cause', 'bugIsIn', 'evidence', 'howToForceIt', 'userImpact', 'confidence'];
 export function validateDiagnosis(text: string, id: string, files: Source[]): Diagnosis {
   let value: unknown;
-  const answer = text.trimStart().replace(/^(?:<think>[\s\S]*?<\/think>\s*)+/, '').trim();
-  const json = answer.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1').trim();
+  let answer = text.trimStart();
+  while (answer.startsWith('<think>')) {
+    const end = answer.indexOf('</think>', '<think>'.length);
+    if (end === -1) break;
+    answer = answer.slice(end + '</think>'.length).trimStart();
+  }
+  answer = answer.trim();
+
+  const fenceEnd = answer.length;
+  let json = answer;
+  if (answer.startsWith('```')) {
+    let contentStart = 3;
+    if (answer.slice(contentStart, contentStart + 4).toLowerCase() === 'json') contentStart += 4;
+    if (contentStart <= fenceEnd - 3 && answer.slice(fenceEnd - 3, fenceEnd) === '```') {
+      json = answer.slice(contentStart, fenceEnd - 3).trim();
+    }
+  }
   try { value = JSON.parse(json); }
   catch { throw new Error('Respond with valid JSON only'); }
   const diagnosis = parseDiagnosis(value, id);

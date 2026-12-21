@@ -130,6 +130,11 @@ it('strips code fences around Tirion diagnosis JSON', async () => {
   await expect(diagnose(input, 'tirion:test-model', undefined, workerOptions(command))).resolves.toEqual(diagnosis);
 });
 
+it('strips code fences without a language tag around Tirion diagnosis JSON', async () => {
+  const command = fakeTirion([`\`\`\`\n${json()}\n\`\`\``]);
+  await expect(diagnose(input, 'tirion:test-model', undefined, workerOptions(command))).resolves.toEqual(diagnosis);
+});
+
 it('retries an invalid Tirion reply with its validation reason', async () => {
   const command = fakeTirion(['not JSON', json()]);
   await expect(diagnose(input, 'tirion:test-model', undefined, workerOptions(command))).resolves.toEqual(diagnosis);

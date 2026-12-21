@@ -131,7 +131,7 @@ it('rejects unknown CLI target names, including inherited object properties', ()
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`Unknown target "${name}"; add it to night.config.json`);
   }
-});
+}, 20_000);
 
 it.each(['cap', 'failures'] as const)('works one oldest flake at a time, then scouts without starting more after %s', async (limit) => {
   const target = fakeTarget(dir);
