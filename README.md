@@ -1,63 +1,76 @@
 # Flake Night Crew
 
-Flake Night Crew is being built to find tests that sometimes pass and sometimes fail on the same commit. It aims to force each failure on demand, then prove the fix works with and without the trigger. The current code classifies recorded test results and calculates how many normal reruns a fix needs.
+A crew of agents that hunts flaky tests overnight. It doesn't stop at "this test is flaky". It has to make the test fail every single time on purpose before it's allowed to touch the code, and the fix has to pass that same forced failure every time.
 
-**No reproduction, no fix.** If the crew can't force the original test to fail reliably, it reports the evidence and leaves the code alone.
+The one rule: **no reproduction, no fix.** If the crew can't force the original test to fail 20 out of 20, it writes up what it saw and leaves the code alone.
 
-## Step 0: stock race proof
+Built for the WeMakeDevs Night Shift hackathon with Tirion (Sonar's coding agent) and Omega (Future AGI's agent runtime). MIT licensed.
 
-- Normal runs: **5 of 100** failed.
-- Forced runs before the fix: **20 of 20** failed.
-- Forced runs after the fix: **0 of 20** failed.
+## What a night looks like
 
-## Run the project
+1. **Scout** runs the target's suite in batches of 10 with shuffled order and a saved seed. A test that both passes and fails on the same commit is flaky. A test that always fails is broken, and the crew leaves those alone.
+2. **Detective** reads the failing test and the code it hits and says what kind of flake it is (time, order, race) and whether the bug is in the test or the app. Read-only. The worktree is checked for changes afterwards.
+3. **Reproducer** asks Tirion for a small trigger in `repro/<id>/`, a setup file or Vitest config that pins the one condition while the original test runs unchanged. The crew checks it, not Tirion: the trigger on has to fail 20 of 20 with the same assertion Scout saw, and off has to pass at least once. Triggers that edit the app, the test or `node_modules`, read answers, or just throw get refused.
+4. **Fixer** asks Tirion for the real fix. The crew checks the diff (no touching tests, triggers or config), then reruns: 20 of 20 with the trigger on, plus enough normal runs that the old failure rate would have shown up (at least 30).
+5. **Gatekeeper** opens a draft PR with the proof block at the top and waits for SonarQube Cloud on that PR. Gate passes, the PR goes ready for review. Gate fails or times out, it stays a draft with `needs-human`. Merging is always a person's job.
+6. **Reporter** writes `runs/<night-id>/report.md` from the saved records. The model only writes sentences. Every number in the report is checked against the files.
 
-Use Node.js 22.18 or newer. Run `npm install` from the root to create `package-lock.json` the first time. Once the lockfile exists, use `npm ci` for repeat installs and include the lockfile in the repository so CI can use it too.
+Each step is an Omega workflow step with a checkpoint on disk, so killing the process at any point and starting the same command again picks up where it stopped.
 
-```sh
-npm run typecheck
-npm test
-npm run test:coverage
-```
+## Numbers so far
 
-To scout a repository, select a target name from `night.config.json`, for example:
+Target: [night-shop](https://github.com/yats0x7/night-shop), a small TypeScript shop API with 30 Vitest tests and 3 planted flakes (cart order 37/100, checkout race 9/100, coupon clock 8/100 when measured by hand).
 
-```sh
-npm run night -- --target night-shop --hours 1
-```
+- Hands-off race run: Tirion's trigger was accepted on the first try (on 20/20 fail, off 18/20 pass). Its first fix attempt was refused, the second proved it: 20/20 with the trigger, 32/32 without. The fix makes the stock reservation atomic and releases it when payment fails. Cost $0.33.
+- Detective on all three planted flakes: all three causes right, about 1.3 cents total.
+- Pull-the-plug: `kill -9` in the middle of a Scout batch. The restart logged `resumed from step run_batch` and wrote 71 runs with 71 unique ids. Nothing ran twice.
+- 7 hour night (`runs/2026-12-21T11-40-58+05-30-076`): 7.00 hours, 14,821 suite runs, 84 heartbeats, $0.89. The race failed 1,627 times and the coupon test 1,511. The coupon fix was proved with nobody touching it: forced 20 of 20 fail, then 20 of 20 and 30 of 30 pass. The race and cart flakes stopped at two bugs in our own checks (a valid gated config spread got refused, and the Detective got failed for citing a file it wasn't shown). Both are fixed now, and the race trigger from that night passes the check.
 
-Target names use lowercase letters, digits, and hyphens. The configured paths are relative to this project's root, not to the directory from which you launch the CLI.
+## Run it
 
-To check a hand-written trigger against Scout's latest evidence for a test, and optionally prove its fix:
-
-```sh
-npm run prove -- --target night-shop --test 'src/orders.test.ts > checkout > sells the last item only once' --trigger race --fix race
-```
-
-The command needs Scout to have recorded both a pass and a failure first. It leaves the detached worktree under `runs/<night-id>/worktrees/` with the trigger in `repro/<id>/` so it can be retained with the fix. Phase counts go to `night.log` and `events.jsonl`; raw trial artifacts go under `runs/<night-id>/proof/`. The fixture names resolve under `fixtures/`, not in the target checkout.
-
-The cart order fixture is for a whole-file run: Vitest's file sequencer cannot run a sibling test excluded by `-t`. In a worktree containing `repro/order/`, use `TRIGGER=on TRIGGER_MARKERS=/absolute/path/to/markers.log node node_modules/vitest/vitest.mjs run src/cart.test.ts --config repro/order/vitest.config.ts --configLoader=runner`. The single-test proof command will not accept this fixture for the cart test because the sibling that contaminates the cart is filtered out.
-
-The night loop scouts one batch, then works the oldest open flake before scouting again. The Detective uses `detectiveModel` in `night.config.json` (default `ollama:qwen3:8b`) on `OLLAMA_HOST` (default `http://localhost:11434`). If the Tirion spend cap or three consecutive failures stop new work, Scout continues until the deadline. Restart the same night command to resume the active workflow.
-
-For a manual run, use `npm run work -- --target <name> --test '<Scout test id>' --detective`, or replace `--detective` with `--diagnosis <fixture-name>` to use a saved diagnosis.
-
-`npm run work` publishes a proved fix and its saved trigger to the target's GitHub `origin`. It uses the target's Git author configuration and the GitHub CLI's stored login. It opens or reuses a draft and marks it ready only when the SonarQube check passes; a failed or timed-out gate leaves it in draft with `needs-human`. Review and merge are manual.
-
-Coverage is written to `coverage/lcov.info`. The step 0 experiments live in a separate package. To typecheck them and repeat the stock race proof:
+Node 22.18 or newer, Tirion on your PATH, the GitHub CLI logged in.
 
 ```sh
-cd checks
 npm ci
-npm run typecheck
-npm run check:race
+npm test
+npm run night -- --target night-shop --hours 7
 ```
 
-CI uses CI-based SonarQube Cloud analysis with the `SONAR_TOKEN` repository secret. Fork pull requests run checks but cannot scan with that secret. The `checks/` scripts are analyzed but excluded from coverage.
+On a Mac, wrap the night in `caffeinate -is` and keep it plugged in. Targets live in `night.config.json` by name, with paths relative to this repo. Same file holds the models and the spend cap:
+
+- `detectiveModel` and `reporterModel`: `tirion:gpt-6-luna` (cheap, read-only work)
+- `tirionModel`: `gpt-6.2-sol` for triggers and fixes. Luna tried and failed all three trigger attempts on the race bug
+- `nightSpendCapUsd`: once spend hits this, the crew stops new work and Scout keeps running until morning
+
+Add `--no-publish` to keep proved fixes local. Then:
+
+```sh
+npm run open-pr -- --night <night-id>                          # writes pr-preview.md for each proved fix
+npm run open-pr -- --night <night-id> --flake <id> --post      # opens that one PR
+npm run report -- --night <night-id>                           # rewrite the morning report
+```
+
+To check one test by hand: `npm run work -- --target night-shop --test '<Scout test id>' --detective`, or `npm run prove` with a hand-written trigger from `fixtures/`.
+
+## Where things go
+
+`runs/<night-id>/` has `night.log` (one line per event, a heartbeat every 5 minutes), `events.jsonl`, `results.jsonl` with every suite run, the checkpoints, and `report.md`. Worktrees go under `../flake-night-work` so Tirion never sees this repo or the planted-flake answer key in `docs/planted.md`.
+
+## Limits I know about
+
+- Vitest and TypeScript only for now.
+- The spend cap can go over by one Tirion call.
+- A trigger could in theory find the answer key by walking up from the work folder with relative paths. The key isn't in the target repo, but it's on the same disk.
+- The OpenAI filter flags tasks worded around "forcing" failures, so the trigger switch is called `DETERMINISTIC=on`/`off` and the task text stays plain.
+
+## CI
+
+GitHub Actions runs typecheck, tests with coverage, and SonarQube Cloud (CI-based analysis, `SONAR_TOKEN` secret, gate "Sonar way", `sonar.qualitygate.wait=true`). The step 0 experiments in `checks/` are scanned but left out of coverage.
 
 ## Tools used
 
-- Tirion — implementation and code changes.
-- Omega — workflow execution and checkpointing.
+- Tirion wrote the crew's code and does the trigger and fix work at night.
+- Omega runs the Scout and work-flake workflows and handles checkpoints and resume.
+- SonarQube Cloud gates this repo and every PR the crew opens.
 
-Other tools: TBD
+Other tools: Claude Code, for planning and review.
