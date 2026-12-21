@@ -46,6 +46,25 @@ it('accepts a DETERMINISTIC conditional with independently valid object branches
 });
 
 it.each([
+  '{ test: { ...(process.env.DETERMINISTIC === "on" && { setupFiles: [] }) } }',
+  '{ test: { ...(process.env.DETERMINISTIC === "on" ? { setupFiles: [] } : {}) } }',
+])('accepts a switched-on spread of explicit keys: %s', (overrides) => {
+  write('vitest.config.ts', config(overrides));
+  expect(triggerFiles(dir, id).size).toBe(1);
+});
+
+it.each([
+  ['{ test: { ...(process.env.OTHER === "on" && { setupFiles: [] }) } }', 'configuration condition'],
+  ['{ test: { ...(process.env.DETERMINISTIC === "on" && other) } }', 'explicit object literals'],
+  ['{ test: { ...(process.env.DETERMINISTIC === "on" && { plugins: [] }) } }', 'override plugins'],
+  ['{ ...(process.env.DETERMINISTIC === "on" && { resolve: {} }) }', 'override resolve'],
+  ['{ test: { ...(process.env.DETERMINISTIC === "on" || { setupFiles: [] }) } }', 'explicit keys'],
+])('rejects spread config override %s', (overrides, reason) => {
+  write('vitest.config.ts', config(overrides));
+  expect(() => triggerFiles(dir, id)).toThrow(reason);
+});
+
+it.each([
   ['process.env.SCHEDULE_LOG === "on" ? { setupFiles: [] } : {}', 'configuration condition'],
   ['process.env.DETERMINISTIC ? { setupFiles: [] } : {}', 'configuration condition'],
   ['true ? { setupFiles: [] } : {}', 'configuration condition'],

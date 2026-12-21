@@ -149,18 +149,20 @@ export function validateTrigger(worktree: string, id: string, files: Map<string,
       ts.forEachChild(node, collect);
     }
     collect(source);
+    function checkCondition(condition: ts.Expression) {
+      const comparison = ts.isBinaryExpression(condition) && [ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken,
+        ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].some((kind) => condition.operatorToken.kind === kind);
+      const sides = comparison ? [condition.left, condition.right] : [];
+      const allowedCondition = sides.some(ts.isStringLiteralLike)
+        && sides.some((side) => ts.isPropertyAccessExpression(side) && side.name.text === 'DETERMINISTIC'
+          && ts.isPropertyAccessExpression(side.expression) && side.expression.name.text === 'env'
+          && nameOf(side.expression.expression) === 'process');
+      if (!allowedCondition) refuse(path, 'configuration condition must compare process.env.DETERMINISTIC with a string literal');
+    }
     function options(node: ts.Expression, level = ''): void {
       if (ts.isParenthesizedExpression(node)) return options(node.expression, level);
       if (ts.isConditionalExpression(node)) {
-        const condition = node.condition;
-        const comparison = ts.isBinaryExpression(condition) && [ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken,
-          ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].some((kind) => condition.operatorToken.kind === kind);
-        const sides = comparison ? [condition.left, condition.right] : [];
-        const allowedCondition = sides.some(ts.isStringLiteralLike)
-          && sides.some((side) => ts.isPropertyAccessExpression(side) && side.name.text === 'DETERMINISTIC'
-            && ts.isPropertyAccessExpression(side.expression) && side.expression.name.text === 'env'
-            && nameOf(side.expression.expression) === 'process');
-        if (!allowedCondition) refuse(path, 'configuration condition must compare process.env.DETERMINISTIC with a string literal');
+        checkCondition(node.condition);
         options(node.whenTrue, level); options(node.whenFalse, level); return;
       }
       if (!level && ts.isCallExpression(node)) {
@@ -170,6 +172,17 @@ export function validateTrigger(worktree: string, id: string, files: Map<string,
       }
       if (!ts.isObjectLiteralExpression(node)) return refuse(path, 'configuration overrides must be explicit object literals');
       for (const property of node.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          // `...(process.env.DETERMINISTIC === 'on' && { ... })` adds the same explicit keys, only when switched on.
+          let spread = property.expression;
+          while (ts.isParenthesizedExpression(spread)) spread = spread.expression;
+          if (ts.isBinaryExpression(spread) && spread.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+            checkCondition(spread.left);
+            options(spread.right, level);
+          } else if (ts.isConditionalExpression(spread)) options(spread, level);
+          else refuse(path, 'configuration overrides must use explicit keys');
+          continue;
+        }
         if (!ts.isPropertyAssignment(property)) return refuse(path, 'configuration overrides must use explicit keys');
         const key = nameOf(property.name);
         if (!level && triggerConfigKeys.includes(key as (typeof triggerConfigKeys)[number])) {
