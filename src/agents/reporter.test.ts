@@ -175,12 +175,27 @@ it('uses historical Scout runs when stats have moved to a different commit', () 
   expect(gatherReportFacts(dir).realBugs[0].before).toEqual({ failures: 1, total: 2 });
 });
 
-it('gathers saved counts, categories and leaves spend unknown if no spend ledger exists', () => {
+it('gathers saved counts, categories and counts a missing spend ledger as nothing spent', () => {
   rmSync(join(dir, 'spend.json'));
   const facts = gatherReportFacts(dir, 4_000_000);
-  expect(facts).toMatchObject({ hours: 1, suiteRuns: 1, testsWatched: 2, spendMicros: null,
+  expect(facts).toMatchObject({ hours: 1, suiteRuns: 1, testsWatched: 2, spendMicros: 0,
     realBugs: [{ testId: 'stock.test.ts > sells last', forced: { failed: 20, total: 20 } }],
     badTests: [{ testId: 'coupon.test.ts > expiry' }], unreproduced: [{ testId: 'coupon.test.ts > expiry' }] });
+});
+
+it('leaves spend unknown when the ledger is unreadable', () => {
+  writeJson(join(dir, 'spend.json'), { estimated_usd_micros: -1 });
+  expect(gatherReportFacts(dir).spendMicros).toBeNull();
+});
+
+it('lists flakes that were not worked and proved fixes that were not posted', async () => {
+  saveQueue(dir, [
+    { commit: 'abc', testId: 'stock.test.ts > sells last', status: 'open' },
+    { commit: 'abc', testId: 'coupon.test.ts > expiry', status: 'proved', runId: 'r9', outcome: {} },
+  ] as never);
+  const report = await reportNight({ dir, model: 'none' });
+  expect(report).toContain('- Not worked tonight: `stock.test.ts > sells last`');
+  expect(report).toMatch(/- Proved fix for `coupon.test.ts > expiry` is ready to post: `npm run open-pr -- --night [^`]+` shows the PR text\./);
 });
 
 it('includes section placeholders when there are no classified flakes', async () => {

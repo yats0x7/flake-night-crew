@@ -28,7 +28,7 @@ type TestFact = {
 };
 export type ReportFacts = {
   nightId: string; hours: number | null; suiteRuns: number; testsWatched: number; spendMicros: number | null;
-  realBugs: TestFact[]; badTests: TestFact[]; pullRequests: TestFact[]; unreproduced: TestFact[]; whatWentWrong: string[];
+  realBugs: TestFact[]; badTests: TestFact[]; pullRequests: TestFact[]; unreproduced: TestFact[]; waiting: TestFact[]; whatWentWrong: string[];
 };
 type ReportText = { headline: string; needsYou: string; realBugs: string; badTests: string; whatWentWrong: string; numbers: string };
 type ReporterOptions = {
@@ -228,7 +228,8 @@ export function gatherReportFacts(dir: string, now = Date.now()): ReportFacts {
   const facts = flakes.map((flake) => toTestFact(flake, flake.runId ? work.get(flake.runId) : undefined, stats, runs));
   const start = night.startedAt;
   const end = night.endedAt ?? (typeof night.endAt === 'number' ? Math.min(now, night.endAt) : now);
-  const spend = readJson<{ estimated_usd_micros?: unknown }>(join(dir, 'spend.json'))?.estimated_usd_micros;
+  // No ledger means no worker call was made, so nothing was spent.
+  const spend = readJson<{ estimated_usd_micros?: unknown }>(join(dir, 'spend.json'))?.estimated_usd_micros ?? 0;
   return {
     nightId,
     hours: typeof start === 'number' && Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, (end - start) / 3_600_000) : null,
@@ -239,6 +240,7 @@ export function gatherReportFacts(dir: string, now = Date.now()): ReportFacts {
     badTests: facts.filter((fact) => fact.bugIsIn === 'test'),
     pullRequests: facts.filter((fact) => Boolean(fact.pr)),
     unreproduced: facts.filter((fact) => !fact.forced && fact.status !== 'open' && fact.status !== 'working'),
+    waiting: facts.filter((fact) => fact.status === 'open' || fact.status === 'working' || (fact.status === 'proved' && !fact.pr)),
     whatWentWrong: logProblems(dir, flakes),
   };
 }
@@ -320,6 +322,9 @@ function renderReport(facts: ReportFacts, text: ReportText): string {
   const needsYou = [
     ...facts.pullRequests.map((item) => `- Review [${item.testId}](${item.pr})${item.status === 'proved' ? '' : ` (${item.status})`}.`),
     ...facts.unreproduced.map((item) => `- Could not reproduce \`${item.testId}\`: ${item.reason || 'no accepted trigger was saved'}.`),
+    ...facts.waiting.map((item) => item.status === 'proved'
+      ? `- Proved fix for \`${item.testId}\` is ready to post: \`npm run open-pr -- --night ${facts.nightId}\` shows the PR text.`
+      : `- Not worked tonight: \`${item.testId}\`${item.before ? `, failed ${item.before.failures} of ${item.before.total}` : ''}.`),
   ];
   const hours = facts.hours === null ? 'unknown' : facts.hours.toFixed(2);
   const spend = facts.spendMicros === null ? 'unknown' : `$${(facts.spendMicros / 1_000_000).toFixed(2)}`;
