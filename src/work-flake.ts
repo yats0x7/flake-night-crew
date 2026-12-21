@@ -22,7 +22,7 @@ import type { WorkerConfig } from './tirion.ts';
 export const workTools = { diagnose, writeTrigger, verifyTrigger, writeFix, verifyDiff, verifyFix, runSuite, trialSnapshot,
   dependenciesIntact, openDraft, checkGate, finishPublication };
 type Options = { flake: ActiveFlake; dir: string; target: string; workRoot: string; config: WorkerConfig; model: string;
-  log: NightLog; command?: SuiteCommand; workerCommand?: SuiteCommand; drain?: AbortSignal;
+  log: NightLog; command?: SuiteCommand; workerCommand?: SuiteCommand; drain?: AbortSignal; publish?: boolean;
   tools?: typeof workTools; afterCheckpoint?: (checkpoint: AgentWorkflowCheckpoint) => void };
 
 type SavedTrigger = Omit<AcceptedTrigger, 'files'> & { files: [string, string][] };
@@ -36,7 +36,7 @@ const workDir = (dir: string, runId: string) => join(dir, 'work-flake', runId);
 const checkpointPath = (dir: string, runId: string) => join(workDir(dir, runId), 'checkpoint.json');
 export const workCheckpoint = (dir: string, runId: string) => readJson<AgentWorkflowCheckpoint>(checkpointPath(dir, runId));
 
-export async function workFlake({ flake, dir, target, workRoot, config, model, log, command, workerCommand, drain,
+export async function workFlake({ flake, dir, target, workRoot, config, model, log, command, workerCommand, drain, publish = true,
   tools: w = workTools, afterCheckpoint }: Options): Promise<Outcome | undefined> {
   const { runId, commit, testId } = flake;
   const checkpoint = workCheckpoint(dir, runId);
@@ -44,7 +44,15 @@ export async function workFlake({ flake, dir, target, workRoot, config, model, l
   mkdirSync(folder, { recursive: true });
   const statePath = join(folder, 'state.json');
   const s = readJson<State>(statePath) ?? {};
-  if (checkpoint?.phase === 'finished') return s.outcome;
+  const logSkippedPublication = () => {
+    if (!publish && s.outcome?.verdict === 'proved' && s.proof?.verdict === 'proved') {
+      log('work', `proved; publishing skipped (--no-publish); ${s.proof.tree.path}`);
+    }
+  };
+  if (checkpoint?.phase === 'finished') {
+    logSkippedPublication();
+    return s.outcome;
+  }
   const runs = openResults(dir).all();
   const stats = classifyCommit(runs, commit)[testId];
   const fingerprint = runs.reverse().filter((run) => run.valid && run.commit === commit).flatMap((run) => run.tests)
@@ -149,16 +157,20 @@ export async function workFlake({ flake, dir, target, workRoot, config, model, l
         delete s.proof;
       }
     });
-    step(`open_draft_pr${suffix}`, () => { if (s.proof) s.draft = w.openDraft(publication()); });
+    step(`open_draft_pr${suffix}`, () => { if (publish && s.proof) s.draft = w.openDraft(publication()); });
     step(`wait_for_sonarqube${suffix}`, async () => {
-      if (s.proof?.verdict !== 'proved') return;
+      if (!publish || s.proof?.verdict !== 'proved') return;
       s.gate = await w.checkGate(s.proof.tree, s.draft!, log);
       if (s.gate === 'passed' || attempt === 2) return;
       // Persist a rejected draft before spending the second fix attempt; keep the accepted trigger.
       reject(`SonarQube quality gate ${s.gate}`);
     });
     step(attempt === 1 ? 'finish' : 'finish_2', () => {
-      if (s.proof?.verdict === 'inconclusive') {
+      if (s.proof?.verdict === 'proved' && !publish) {
+        s.outcome = { verdict: 'proved' };
+      } else if (s.proof?.verdict === 'inconclusive' && !publish) {
+        s.outcome = { verdict: 'needs_human', reason: s.proof.reason };
+      } else if (s.proof?.verdict === 'inconclusive') {
         const { url } = w.finishPublication(publication(), s.draft!, 'not checked (proof inconclusive)');
         s.outcome = { verdict: 'needs_human', url, reason: s.proof.reason };
       } else if (s.gate) {
@@ -180,5 +192,6 @@ export async function workFlake({ flake, dir, target, workRoot, config, model, l
   const result = checkpoint ? await runner.resume(workflow, input, { checkpoint }) : await runner.run(workflow, input);
   if (result.status === 'waiting' && drain?.aborted) return;
   if (result.status !== 'succeeded' || !s.outcome) throw new Error(`work-flake ${result.status} without a terminal outcome`);
+  logSkippedPublication();
   return s.outcome;
 }

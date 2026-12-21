@@ -42,7 +42,7 @@ beforeEach(() => {
   mkdirSync(join(root, 'fixtures/triggers'), { recursive: true });
   writeFileSync(join(root, 'fixtures/triggers', 'answer.ts'), 'ANSWER-KEY-SECRET');
   writeJson(join(root, 'fixtures/diagnoses/race.json'), diagnosis);
-  writeJson(join(root, 'night.config.json'), { workRoot, targets: { demo: './target' } });
+  writeJson(join(root, 'night.config.json'), { workRoot, targets: { demo: './target' }, publish: true });
   git(target, 'init', '-q');
   writeFileSync(join(target, 'app.ts'), 'export const broken = true;\n');
   writeFileSync(join(target, '.gitignore'), 'node_modules/\n');
@@ -86,6 +86,7 @@ function trials(choose: (phase: string, index: number) => Trial = (phase) => pha
 
 it('validates CLI boundaries and the Detective shape, using only projected diagnosis fields', async () => {
   expect(parseWorkArgs(argv)).toEqual(args);
+  expect(parseWorkArgs([...argv, '--no-publish'])).toEqual({ ...args, noPublish: true });
   expect(parseWorkArgs([...argv.slice(0, -2), '--detective'])).toEqual({ target: 'demo', test: id, detective: true });
   expect(() => parseWorkArgs([...argv, '--detective'])).toThrow('Usage:');
   expect(() => parseWorkArgs([])).toThrow('Usage:');
@@ -141,6 +142,17 @@ it('logs the proof, retries a rejected fix with a fresh copy, and never sends fi
     before: { failures: 1, total: 20 }, unfixedOn: expect.objectContaining({ failed: 20, total: 20 }),
     fixedOn: expect.objectContaining({ passed: 20, total: 20 }), fixedNormal: expect.objectContaining({ passed: 59, total: 59 }),
   }) }));
+});
+
+it('proves a fix without publishing when --no-publish overrides the configured publish setting', async () => {
+  trials();
+  const result = await runWork({ ...args, noPublish: true }, root, worker());
+  expect(result).toMatchObject({ verdict: 'proved' });
+  expect(result).not.toHaveProperty('publication');
+  expect(publishProvedFix).not.toHaveBeenCalled();
+  if (result.verdict === 'proved') {
+    expect(readFileSync(join(night, 'night.log'), 'utf8')).toContain(`proved; publishing skipped (--no-publish); ${result.tree.path}`);
+  }
 });
 
 it('accepts a fix when the worker leaves both Vitest caches behind', async () => {

@@ -3,6 +3,7 @@
   "reporterModel": "tirion:gpt-6-luna",
   "tirionModel": "gpt-6.2-sol",
   "nightSpendCapUsd": 3,
+  "publish": true,
   "tirionCallEstimateUsd": 0.5,
   "workRoot": "../flake-night-work",
   "targets": {

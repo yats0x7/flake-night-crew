@@ -19,19 +19,20 @@ import type { SuiteCommand } from './scout/run-suite.ts';
 import { cleanTirion, workerConfig } from './tirion.ts';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
-export function parseWorkArgs(args: string[]) {
-  const { values: { target, test, diagnosis, detective } } = parseArgs({ args, options: {
-    target: { type: 'string' }, test: { type: 'string' }, diagnosis: { type: 'string' }, detective: { type: 'boolean' },
+type WorkArgs = { target: string; test: string; diagnosis?: string; detective?: boolean; noPublish?: boolean };
+export function parseWorkArgs(args: string[]): WorkArgs {
+  const { values: { target, test, diagnosis, detective, 'no-publish': noPublish } } = parseArgs({ args, options: {
+    target: { type: 'string' }, test: { type: 'string' }, diagnosis: { type: 'string' }, detective: { type: 'boolean' }, 'no-publish': { type: 'boolean' },
   } });
   if (!target || !test || Boolean(detective) === Boolean(diagnosis)) throw new Error('Usage: npm run work -- --target <name> --test <Scout test id> (--diagnosis <name> | --detective)');
   if (!isName(target) || (diagnosis && !isName(diagnosis))) throw new Error('Invalid target or diagnosis name: use lowercase letters, digits, and hyphens');
-  return detective ? { target, test, detective } : { target, test, diagnosis: diagnosis! };
+  return { ...(detective ? { target, test, detective } : { target, test, diagnosis: diagnosis! }), ...(noPublish ? { noPublish } : {}) };
 }
 
 export async function runWork(args: ReturnType<typeof parseWorkArgs>, root = projectRoot, command?: SuiteCommand) {
   if (!isName(args.target) || (!args.detective && (!args.diagnosis || !isName(args.diagnosis)))) throw new Error('Invalid target or diagnosis name');
   const test = selectTest(args.test);
-  const settings = readJson<{ targets?: Record<string, unknown>; tirionModel?: unknown; nightSpendCapUsd?: unknown; tirionCallEstimateUsd?: unknown; workRoot?: unknown; detectiveModel?: unknown }>(join(root, 'night.config.json')) ?? {};
+  const settings = readJson<{ targets?: Record<string, unknown>; tirionModel?: unknown; nightSpendCapUsd?: unknown; tirionCallEstimateUsd?: unknown; workRoot?: unknown; detectiveModel?: unknown; publish?: unknown }>(join(root, 'night.config.json')) ?? {};
   const targets = settings.targets;
   const path = targets && Object.hasOwn(targets, args.target) ? targets[args.target] : undefined;
   if (typeof path !== 'string' || !path || isAbsolute(path)) throw new Error(`No relative repository path configured for ${args.target}`);
@@ -57,8 +58,12 @@ export async function runWork(args: ReturnType<typeof parseWorkArgs>, root = pro
       log('detective', `cause ${diagnosis.cause}, bug is in the ${diagnosis.bugIsIn}`);
       const trigger = await reproduce(context, fingerprint);
       const result = trigger.verdict === 'accepted' ? await fix(context, trigger, failureRate) : trigger;
-      log('work', `${result.verdict}${'reason' in result ? `: ${result.reason}` : ''}${'tree' in result ? `; ${result.tree.path}` : ''}`);
+      const publish = !args.noPublish && settings.publish !== false;
+      const skippedPublication = result.verdict === 'proved' && !publish;
+      log('work', skippedPublication ? `proved; publishing skipped (--no-publish); ${result.tree.path}`
+        : `${result.verdict}${'reason' in result ? `: ${result.reason}` : ''}${'tree' in result ? `; ${result.tree.path}` : ''}`);
       if (trigger.verdict === 'accepted' && result.verdict === 'proved') {
+        if (!publish) return result;
         const { tree, paths, fixedOn, fixedNormal } = result;
         const publication = await publishProvedFix({ tree, paths, log, records: {
           before: { failures, total }, unfixedOn: trigger.unfixedOn, fixedOn, fixedNormal, diagnosis, test,
@@ -80,7 +85,7 @@ export async function runWork(args: ReturnType<typeof parseWorkArgs>, root = pro
 export async function main(args: string[]): Promise<number> {
   try {
     const result = await runWork(parseWorkArgs(args));
-    return result.verdict === 'proved' && 'publication' in result && result.publication.gate === 'passed' ? 0 : 1;
+    return result.verdict === 'proved' && (!('publication' in result) || result.publication.gate === 'passed') ? 0 : 1;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     return 1;

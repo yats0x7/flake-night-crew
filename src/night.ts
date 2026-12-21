@@ -19,7 +19,7 @@ import { cleanTirion, nightWorkStopReason, workerConfig } from './tirion.ts';
 import type { WorkerConfig } from './tirion.ts';
 
 export function parseNightArgs(args: string[]) {
-  const { values } = parseArgs({ args, options: { target: { type: 'string' }, hours: { type: 'string' } } });
+  const { values } = parseArgs({ args, options: { target: { type: 'string' }, hours: { type: 'string' }, 'no-publish': { type: 'boolean' } } });
   const hours = Number(values.hours ?? 7);
   if (!values.target || !Number.isFinite(hours * 3_600_000) || hours <= 0) {
     throw new Error('Usage: npm run night -- --target <target name> [--hours <positive number>]');
@@ -27,7 +27,7 @@ export function parseNightArgs(args: string[]) {
   if (!/^[a-z0-9-]+$/.test(values.target)) {
     throw new Error('Invalid target name: use only lowercase letters, digits, and hyphens');
   }
-  return { target: values.target, hours };
+  return { target: values.target, hours, ...(values['no-publish'] ? { noPublish: true } : {}) };
 }
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -49,16 +49,18 @@ type NightOptions = {
   root?: string;
   command?: SuiteCommand;
   now?: () => number;
-  settings?: Partial<WorkerConfig> & { workRoot?: unknown; detectiveModel?: unknown; reporterModel?: unknown };
+  settings?: Partial<WorkerConfig> & { workRoot?: unknown; detectiveModel?: unknown; reporterModel?: unknown; publish?: unknown };
+  noPublish?: boolean;
   tools?: typeof workTools;
   scout?: typeof scoutRound;
 };
 
-export async function runNight({ target, hours, root = resolve('runs'), command, now = Date.now, tools, scout = scoutRound,
+export async function runNight({ target, hours, root = resolve('runs'), command, now = Date.now, tools, scout = scoutRound, noPublish = false,
   settings = readJson<NightOptions['settings']>(join(projectRoot, 'night.config.json')) ?? {} }: NightOptions) {
   const repo = realpathSync(target);
   currentCommit(repo);
   const config = workerConfig(settings);
+  const publish = !noPublish && settings.publish !== false;
   const model = detectiveModel(settings.detectiveModel);
   const workRoot = configuredWorkRoot(realpathSync(projectRoot), repo, settings.workRoot);
   const release = acquireNightLock(root);
@@ -104,7 +106,7 @@ export async function runNight({ target, hours, root = resolve('runs'), command,
         const queue = readQueue(dir);
         const flake = activeFlake(queue) ?? (!blocked() && !stopping() ? claimFlake(dir, queue, state.pendingWork) : undefined);
         if (flake) {
-          const outcome = await workFlake({ flake, dir, target: repo, workRoot, model, config, log, command, tools, drain: drain.signal });
+          const outcome = await workFlake({ flake, dir, target: repo, workRoot, model, config, log, command, tools, drain: drain.signal, publish });
           if (!outcome) break;
           finishFlake(dir, flake, outcome);
           log('work', `${flake.testId}: ${outcome.verdict}${outcome.reason ? `: ${outcome.reason}` : ''}`);
@@ -140,8 +142,8 @@ if (process.argv[1]) {
 
 if (isEntryPoint) {
   try {
-    const { target, hours } = parseNightArgs(process.argv.slice(2));
-    await runNight({ target: configuredTarget(target), hours });
+    const { target, hours, noPublish } = parseNightArgs(process.argv.slice(2));
+    await runNight({ target: configuredTarget(target), hours, noPublish });
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

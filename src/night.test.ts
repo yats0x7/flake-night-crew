@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +51,7 @@ const lines = (path: string) => (readText(path) ?? '').split('\n').filter(Boolea
 
 it('validates CLI hours and target, with a seven-hour default', () => {
   expect(parseNightArgs(['--target', 'night-shop'])).toEqual({ target: 'night-shop', hours: 7 });
+  expect(parseNightArgs(['--target', 'night-shop', '--no-publish'])).toEqual({ target: 'night-shop', hours: 7, noPublish: true });
   expect(parseNightArgs(['--target', 'project-2', '--hours', '0.1'])).toEqual({ target: 'project-2', hours: 0.1 });
   for (const target of ['../night-shop', '/tmp/night-shop', 'Night-Shop', 'night_shop', 'night-shop\n']) {
     expect(() => parseNightArgs(['--target', target])).toThrow('Invalid target name');
@@ -194,6 +195,36 @@ function startCli(dir: string, entry: string) {
   });
   return { child, exited, stderr: () => stderr };
 }
+
+it('uses --no-publish to prove and mark a queued flake without invoking fake gh or git push', async () => {
+  const target = fakeTarget(dir);
+  const root = join(dir, 'runs');
+  const calls: string[] = [];
+  const tools = fakeWork((call) => calls.push(call));
+  tools.openDraft = () => { calls.push('fake gh'); calls.push('git push'); throw new Error('publishing should be skipped'); };
+  let nightDir = '';
+  let clock = 1_000;
+  tools.runSuite = async (slot) => {
+    clock = 3_601_000;
+    calls.push('run_full_suite');
+    return { ...slot, valid: true, tests: [] };
+  };
+  nightDir = await runNight({ target, root, hours: 1, now: () => clock, tools, noPublish: true,
+    settings: { reporterModel: 'none', publish: true }, async scout({ dir: night, batch }) {
+      nightDir = night;
+      if (batch === 1) {
+        const commit = git(target, 'rev-parse', 'HEAD').trim();
+        saveQueue(night, [{ commit, testId: 'test.ts > flakes', status: 'open', attempts: 0 }]);
+        openResults(night).append({ runId: 'bad', commit, seed: 1, valid: true, tests: [{ id: 'test.ts > flakes', status: 'failed', error: fingerprint }] });
+        openResults(night).append({ runId: 'good', commit, seed: 2, valid: true, tests: [{ id: 'test.ts > flakes', status: 'passed' }] });
+      }
+      return true;
+    } });
+  expect(readQueue(nightDir)[0]).toMatchObject({ status: 'proved', outcome: { verdict: 'proved' } });
+  expect(calls).not.toContain('fake gh');
+  expect(calls).not.toContain('git push');
+  expect(readText(join(nightDir, 'night.log'))).toContain(`proved; publishing skipped (--no-publish); ${realpathSync(target)}`);
+});
 
 it('resumes the CLI after SIGKILL mid-batch without repeating a completed slot', async () => {
   const target = fakeTarget(dir);

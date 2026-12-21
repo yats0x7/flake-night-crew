@@ -57,6 +57,24 @@ it('resumes after SIGKILL at each work-flake step boundary without replaying com
   ]);
 }, 45_000);
 
+it('marks a proved queue item without invoking fake gh or git push when publishing is disabled', async () => {
+  const calls: string[] = [];
+  const messages: string[] = [];
+  const tools = fakeWork((call) => calls.push(call));
+  tools.openDraft = () => { calls.push('fake gh'); calls.push('git push'); throw new Error('publishing should be skipped'); };
+  const opts = { ...options(), publish: false, log: (_category: string, message: string) => messages.push(message) };
+  const outcome = await workFlake({ ...opts, tools });
+  expect(outcome).toEqual({ verdict: 'proved' });
+  finishFlake(dir, opts.flake, outcome!);
+  expect(readQueue(dir)[0]).toMatchObject({ status: 'proved', outcome: { verdict: 'proved' } });
+  expect(calls).not.toContain('fake gh');
+  expect(calls).not.toContain('git push');
+  expect(messages).toContain(`proved; publishing skipped (--no-publish); ${dir}`);
+  messages.length = 0;
+  await expect(workFlake({ ...opts, tools })).resolves.toEqual(outcome);
+  expect(messages).toContain(`proved; publishing skipped (--no-publish); ${dir}`);
+});
+
 it('reuses the accepted trigger for a second fix after a failed gate and stops after the second gate', async () => {
   const calls: string[] = [];
   const tools = fakeWork((call) => calls.push(call));
