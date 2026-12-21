@@ -58,6 +58,7 @@ type Spend = { estimated_usd_micros: number; consecutiveFailures: number };
 type WorkerOptions = {
   cwd: string; task: string; id: string; dir: string; config?: WorkerConfig;
   command?: SuiteCommand; log?: NightLog; resetForRetry?: () => void;
+  model?: string;
 };
 
 const workerTimeoutSeconds = 1200;
@@ -77,7 +78,11 @@ export async function launchWorker(command: SuiteCommand, args: string[], cwd: s
     child.once('error', () => done({ code: null, signal: null }));
     child.once('close', (code, signal) => done({ code, signal }));
   });
-  const timer = setTimeout(() => killProcessGroup(child.pid), watchdogMs);
+  let killed = false;
+  const kill = () => {
+    if (!killed) { killProcessGroup(child.pid); killed = true; }
+  };
+  const timer = setTimeout(kill, watchdogMs);
   // The worker can close stdin before reading when it fails to start a session.
   child.stdin.on('error', () => {});
   try {
@@ -88,7 +93,7 @@ export async function launchWorker(command: SuiteCommand, args: string[], cwd: s
     return await closed;
   } finally {
     clearTimeout(timer);
-    killProcessGroup(child.pid);
+    kill();
     rmSync(childRecord(dir), { force: true });
   }
 }
@@ -109,7 +114,23 @@ function resultCost(result?: ResultJson): number | null {
   return typeof cost === 'number' && Number.isSafeInteger(cost) && cost >= 0 ? cost : null;
 }
 
-export async function runTirion({ cwd, task, id, dir, config, command, log = createNightLog(dir), resetForRetry }: WorkerOptions): Promise<TirionResult> {
+function readSpend(dir: string): Spend {
+  const spend = readJson<Spend>(resolve(dir, 'spend.json')) ?? { estimated_usd_micros: 0, consecutiveFailures: 0 };
+  if (!Number.isSafeInteger(spend.estimated_usd_micros) || spend.estimated_usd_micros < 0
+    || !Number.isSafeInteger(spend.consecutiveFailures) || spend.consecutiveFailures < 0) throw new Error('Invalid Tirion spend ledger');
+  return spend;
+}
+
+function stopReason(spend: Spend, cap: number): string | undefined {
+  if (spend.estimated_usd_micros >= cap) return `Night spend cap reached (${spend.estimated_usd_micros}/${cap} USD micros)`;
+  if (spend.consecutiveFailures >= 3) return 'Three consecutive failed Tirion calls; stopping night work';
+}
+
+export function nightWorkStopReason(dir: string, config: WorkerConfig) {
+  return stopReason(readSpend(dir), Math.round(config.nightSpendCapUsd * MICROS));
+}
+
+export async function runTirion({ cwd, task, id, dir, config, command, log = createNightLog(dir), resetForRetry, model }: WorkerOptions): Promise<TirionResult> {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid Tirion result id');
   const settings = config ?? workerConfig(readJson(defaultConfig) ?? {});
   const cap = Math.round(settings.nightSpendCapUsd * MICROS);
@@ -117,11 +138,7 @@ export async function runTirion({ cwd, task, id, dir, config, command, log = cre
   const out = resolve(dir, 'tirion');
   mkdirSync(out, { recursive: true, mode: 0o700 });
   const ledger = resolve(dir, 'spend.json');
-  let spend = readJson<Spend>(ledger) ?? { estimated_usd_micros: 0, consecutiveFailures: 0 };
-  if (!Number.isSafeInteger(spend.estimated_usd_micros) || spend.estimated_usd_micros < 0
-    || !Number.isSafeInteger(spend.consecutiveFailures) || spend.consecutiveFailures < 0) {
-    throw new Error('Invalid Tirion spend ledger');
-  }
+  let spend = readSpend(dir);
   let last: TirionResult = { verdict: 'stop', reason: '', code: null, signal: null, exit_classification: null,
     final_text: null, estimated_usd_micros: null };
   const stop = (reason: string): TirionResult => {
@@ -129,8 +146,8 @@ export async function runTirion({ cwd, task, id, dir, config, command, log = cre
     return { ...last, verdict: 'stop', reason };
   };
   for (const retry of [false, true]) {
-    if (spend.estimated_usd_micros >= cap) return stop(`Night spend cap reached (${spend.estimated_usd_micros}/${cap} USD micros)`);
-    if (spend.consecutiveFailures >= 3) return stop('Three consecutive failed Tirion calls; stopping night work');
+    const blocked = stopReason(spend, cap);
+    if (blocked) return stop(blocked);
     const executable = command ?? { file: tirionBinary(), args: [] };
     if (!isAbsolute(executable.file)) throw new Error('Tirion command must use an absolute path');
     const path = join(out, `${id}${retry ? '-retry' : ''}.json`);
@@ -138,10 +155,13 @@ export async function runTirion({ cwd, task, id, dir, config, command, log = cre
     log('tirion', `${id}: ${retry ? 'retrying' : 'starting'} worker`);
     // Reserve the estimate before launching so an interrupted night still accounts for the call.
     writeJson(ledger, { estimated_usd_micros: spend.estimated_usd_micros + estimate, consecutiveFailures: spend.consecutiveFailures + 1 });
+    const modelArgs = model
+      ? ['--mode', 'build', '--build-base-model', model]
+      : ['--build-base-model', settings.tirionModel];
     const { code, signal } = await launchWorker(executable, ['--prompt', 'Do the task described in the input.',
       // -o writes only the final message in the installed CLI.
       '--format', 'result-json', '--timeout', String(workerTimeoutSeconds), '--prompt-permission-mode', 'fail-on-ask', '--result-file', path,
-      '--build-base-model', settings.tirionModel], cwd, task, dir);
+      ...modelArgs], cwd, task, dir);
     const result = resultAt(path);
     const classification = result?.exit_classification as string | undefined;
     const cost = result ? resultCost(result) : estimate;

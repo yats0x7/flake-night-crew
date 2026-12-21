@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { readJson, readText } from './files.ts';
+import { fakeWork, fingerprint } from '../fixtures/work-flake-fake.ts';
+import { readJson, readText, writeJson } from './files.ts';
+import { readQueue, saveQueue } from './queue.ts';
 import { git } from './git.ts';
 import { acquireNightLock, openNight, saveNight } from './night-state.ts';
 import { parseNightArgs, runNight } from './night.ts';
@@ -129,6 +131,46 @@ it('rejects unknown CLI target names, including inherited object properties', ()
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`Unknown target "${name}"; add it to night.config.json`);
   }
+});
+
+it.each(['cap', 'failures'] as const)('works one oldest flake at a time, then scouts without starting more after %s', async (limit) => {
+  const target = fakeTarget(dir);
+  const root = join(dir, 'runs');
+  const ids = ['a.ts > first', 'b.ts > second', 'c.ts > third'];
+  const calls: string[] = [];
+  let clock = 1_000;
+  let nightDir: string;
+  const tools = fakeWork((call) => calls.push(call));
+  const write = tools.writeFix;
+  tools.writeFix = async (...args) => {
+    if (args[0].test.id === ids[1]) {
+      writeJson(join(nightDir, 'spend.json'), { estimated_usd_micros: limit === 'cap' ? 3_000_000 : 0, consecutiveFailures: limit === 'failures' ? 3 : 0 });
+      const candidate = await write(...args);
+      return { ...candidate, result: { verdict: 'stop', reason: 'fake worker limit' } };
+    }
+    return write(...args);
+  };
+  const night = await runNight({ target, root, hours: 1, now: () => clock, tools, async scout({ dir, batch }) {
+    nightDir = dir;
+    calls.push(`scout:${batch}`);
+    const queue = readQueue(dir);
+    expect(queue.filter((item) => item.status === 'working')).toEqual([]);
+    if (batch === 1) {
+      const commit = git(target, 'rev-parse', 'HEAD').trim();
+      saveQueue(dir, ids.map((testId) => ({ commit, testId, status: 'open', attempts: 0 })));
+      for (const status of ['failed', 'passed'] as const) {
+        openResults(dir).append({ runId: status, commit, valid: true, seed: 1, tests: ids.map((id) => ({ id, status, error: status === 'failed' ? fingerprint : undefined })) });
+      }
+    }
+    if (batch === 5) clock += 3_600_000;
+    return true;
+  } });
+  expect(calls.filter((call) => /^(scout|diagnose)/.test(call))).toEqual([
+    'scout:1', `diagnose:${ids[0]}:1/2`, 'scout:2', `diagnose:${ids[1]}:1/2`, 'scout:3', 'scout:4', 'scout:5',
+  ]);
+  expect(readQueue(night).map(({ status, attempts }) => [status, attempts])).toEqual([['proved', 1], ['stopped', 1], ['open', 0]]);
+  expect(lines(join(night, 'night.log')).filter((line) => line.includes('continuing Scout only'))).toHaveLength(1);
+  expect(readJson(join(night, 'night.json'))).toMatchObject({ finished: true, batch: 6, workBlocked: true });
 });
 
 function fixtureCli(dir: string): string {

@@ -39,7 +39,7 @@ export function attemptTools(context: WorkContext, tree: Worktree, attemptId: st
       if (!summary) throw new Error(`Missing proof record for ${name}`);
       return summary;
     },
-    run: trialRunner({ tree, worktree: cwd, dir: join(context.dir, 'proof', id), test: context.test, trigger: context.id }),
+    run: trialRunner({ tree, worktree: cwd, dir: join(context.dir, 'proof', id), test: context.test, trigger: context.id, resumeDir: context.dir }),
     worker: (task: string, resetForRetry: () => void) => runTirion({ cwd,
       task, id, dir: context.dir,
       command: context.command, log: context.log, config: context.config, resetForRetry }),

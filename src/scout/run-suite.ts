@@ -4,6 +4,7 @@ import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ErrorFingerprint } from '../classify.ts';
 import { readJson, writeJson } from '../files.ts';
+import { childEnv } from '../git.ts';
 import type { SuiteEvidence } from './reporter.ts';
 
 export type SuiteTest = {
@@ -89,16 +90,16 @@ export async function runSuite(slot: Slot, options: RunSuiteOptions): Promise<Ru
     const child = spawn(command.file, [...command.args, 'run', '--sequence.shuffle', `--sequence.seed=${slot.seed}`,
       '--reporter=json', `--outputFile=${output}`, `--reporter=${reporter}`], {
       cwd: target,
-      env: { ...process.env, SCOUT_EVIDENCE: evidence },
+      env: { ...childEnv(), SCOUT_EVIDENCE: evidence },
       detached: true,
       stdio: 'ignore',
     });
     let launchError = false;
     child.on('error', () => { launchError = true; });
     const closed = new Promise<number | null>((done) => child.once('close', done));
+    let timedOut = false;
     try {
       if (child.pid) writeJson(join(scratch, 'child.json'), { pid: child.pid });
-      let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
         if (child.pid) killGroup(child.pid);
@@ -112,7 +113,7 @@ export async function runSuite(slot: Slot, options: RunSuiteOptions): Promise<Ru
         clearTimeout(timer);
       }
     } finally {
-      if (child.pid) killGroup(child.pid);
+      if (child.pid && !timedOut) killGroup(child.pid);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, mkdtempSync, openSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { ErrorFingerprint } from '../classify.ts';
-import { readText, writeJson } from '../files.ts';
+import { readJson, readText, writeJson } from '../files.ts';
+import { killProcessGroup, processStart } from '../process-state.ts';
+import type { ProcessIdentity } from '../process-state.ts';
 import { childEnv } from '../git.ts';
 import { dependenciesIntact, trialSnapshot } from './worktree.ts';
 import type { Worktree } from './worktree.ts';
@@ -28,7 +31,7 @@ export function selectTest(id: string): TestSelection {
 
 type Options = {
   worktree: string; dir: string; test: TestSelection; trigger: string;
-  command?: SuiteCommand; timeoutMs?: number; tree?: Worktree;
+  command?: SuiteCommand; timeoutMs?: number; tree?: Worktree; resumeDir?: string;
 };
 
 function killGroup(pid: number | undefined) {
@@ -40,8 +43,16 @@ function killGroup(pid: number | undefined) {
   }
 }
 
+const trialChild = (dir: string) => join(dir, '.trial-child.json');
+export function cleanTrial(dir: string) {
+  const path = trialChild(dir);
+  const child = readJson<ProcessIdentity>(path);
+  if (child?.started && processStart(child.pid) === child.started) killProcessGroup(child.pid);
+  rmSync(path, { force: true });
+}
+
 async function runProcess(command: SuiteCommand, args: string[], cwd: string, dir: string,
-  env: NodeJS.ProcessEnv, timeoutMs: number) {
+  env: NodeJS.ProcessEnv, timeoutMs: number, resumeDir?: string) {
   const stdout = openSync(join(dir, 'stdout.log'), 'w');
   let stderr: number | undefined;
   let child;
@@ -56,16 +67,24 @@ async function runProcess(command: SuiteCommand, args: string[], cwd: string, di
   }
   let reason: string | undefined;
   child.on('error', (error) => { reason ??= error.message; });
+  let timedOut = false;
   const timer = setTimeout(() => {
+    timedOut = true;
     reason = `timed out after ${timeoutMs} ms`;
     killGroup(child.pid);
   }, timeoutMs);
   try {
-    const code = await new Promise<number | null>((done) => child.once('close', done));
+    const closed = new Promise<number | null>((done) => child.once('close', done));
+    if (resumeDir && child.pid) {
+      const started = processStart(child.pid);
+      if (started) writeJson(trialChild(resumeDir), { pid: child.pid, started });
+    }
+    const code = await closed;
     return { code, reason };
   } finally {
     clearTimeout(timer);
-    killGroup(child.pid);
+    if (!timedOut) killGroup(child.pid);
+    if (resumeDir) rmSync(trialChild(resumeDir), { force: true });
   }
 }
 
@@ -84,7 +103,7 @@ async function runTrial(options: Options, dir: string, mode: TriggerMode): Promi
   }
   const command = options.command ?? { file: process.execPath, args: [join(worktree, 'node_modules/vitest/vitest.mjs')] };
   // exec output is streamed to per-trial files, not buffered in memory.
-  const { code, reason } = await runProcess(command, args, worktree, dir, env, options.timeoutMs ?? 60_000);
+  const { code, reason } = await runProcess(command, args, worktree, dir, env, options.timeoutMs ?? 60_000, options.resumeDir);
   const markers = (readText(markersPath) ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const invalid = (why: string): Trial => ({ outcome: 'invalid', reason: why, markers });
   if (reason || (code !== 0 && code !== 1)) return invalid(reason ?? `unexpected exit (${code})`);
@@ -106,7 +125,10 @@ export function trialRunner(options: Options): TrialRunner {
   let initialized = false;
   return async (phase, count, mode) => {
     mkdirSync(options.dir, { recursive: true });
-    const phaseDir = mkdtempSync(join(resolve(options.dir), `${phase}-`));
+    const phaseDir = options.resumeDir
+      ? join(resolve(options.dir), `${phase}-${createHash('sha256').update(snapshot() ?? 'invalid').digest('hex')}`)
+      : mkdtempSync(join(resolve(options.dir), `${phase}-`));
+    mkdirSync(phaseDir, { recursive: true });
     const intact = !tree || dependenciesIntact(tree);
     const current = snapshot();
     if (!initialized) { baseline = current; initialized = true; }
@@ -115,22 +137,33 @@ export function trialRunner(options: Options): TrialRunner {
     const trials: Trial[] = [];
     let next = 0;
     // With integrity checks enabled, only one trial may touch this checkout at a time.
-    await Promise.all(Array.from({ length: Math.min(count, tree ? 1 : 4) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(count, tree || options.resumeDir ? 1 : 4) }, async () => {
       while (next < count) {
         const index = next++;
         const dir = join(phaseDir, String(index + 1));
-        mkdirSync(dir);
+        const result = join(dir, 'result.json');
         if (!reason) {
-          trials[index] = await runTrial(options, dir, mode);
-          if (tree && snapshot() !== baseline) reason = 'Trial changed worktree files or Git metadata';
+          const saved = options.resumeDir && readJson<Trial>(result);
+          if (saved) trials[index] = saved;
+          else {
+            rmSync(dir, { recursive: true, force: true });
+            mkdirSync(dir);
+            trials[index] = await runTrial(options, dir, mode);
+            if (tree && snapshot() !== baseline) reason = 'Trial changed worktree files or Git metadata';
+            if (tree && !reason && !dependenciesIntact(tree)) reason = 'Trial phase changed node_modules';
+            if (options.resumeDir && !reason) writeJson(result, trials[index]);
+          }
         }
-        if (reason) trials[index] = { outcome: 'invalid', reason, markers: [] };
+        if (reason) {
+          mkdirSync(dir, { recursive: true });
+          trials[index] = { outcome: 'invalid', reason, markers: [] };
+        }
       }
     }));
     if (tree && !dependenciesIntact(tree)) {
       trials.fill({ outcome: 'invalid', reason: 'Trial phase changed node_modules', markers: [] });
     }
-    trials.forEach((trial, index) => writeJson(join(phaseDir, String(index + 1), 'result.json'), trial));
+    if (!options.resumeDir) trials.forEach((trial, index) => writeJson(join(phaseDir, String(index + 1), 'result.json'), trial));
     return trials;
   };
 }

@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { diagnose, detectiveModel } from './agents/detective.ts';
 import { parseDiagnosis } from './agents/diagnosis.ts';
 import { fix } from './agents/fixer.ts';
 import { flakeId, publishProvedFix } from './agents/gatekeeper-pr.ts';
@@ -12,41 +13,44 @@ import { readJson } from './files.ts';
 import { createNightLog, startHeartbeat } from './log.ts';
 import { acquireNightLock } from './night-state.ts';
 import { latestScoutEvidence } from './prove.ts';
-import { selectTest } from './proof/trials.ts';
+import { cleanTrial, selectTest } from './proof/trials.ts';
 import { configuredWorkRoot, isName } from './proof/worktree.ts';
 import type { SuiteCommand } from './scout/run-suite.ts';
 import { cleanTirion, workerConfig } from './tirion.ts';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 export function parseWorkArgs(args: string[]) {
-  const { values: { target, test, diagnosis } } = parseArgs({ args, options: {
-    target: { type: 'string' }, test: { type: 'string' }, diagnosis: { type: 'string' },
+  const { values: { target, test, diagnosis, detective } } = parseArgs({ args, options: {
+    target: { type: 'string' }, test: { type: 'string' }, diagnosis: { type: 'string' }, detective: { type: 'boolean' },
   } });
-  if (!target || !test || !diagnosis) throw new Error('Usage: npm run work -- --target <name> --test <Scout test id> --diagnosis <name>');
-  if (!isName(target) || !isName(diagnosis)) throw new Error('Invalid target or diagnosis name: use lowercase letters, digits, and hyphens');
-  return { target, test, diagnosis };
+  if (!target || !test || Boolean(detective) === Boolean(diagnosis)) throw new Error('Usage: npm run work -- --target <name> --test <Scout test id> (--diagnosis <name> | --detective)');
+  if (!isName(target) || (diagnosis && !isName(diagnosis))) throw new Error('Invalid target or diagnosis name: use lowercase letters, digits, and hyphens');
+  return detective ? { target, test, detective } : { target, test, diagnosis: diagnosis! };
 }
 
 export async function runWork(args: ReturnType<typeof parseWorkArgs>, root = projectRoot, command?: SuiteCommand) {
-  if (!isName(args.target) || !isName(args.diagnosis)) throw new Error('Invalid target or diagnosis name');
+  if (!isName(args.target) || (!args.detective && (!args.diagnosis || !isName(args.diagnosis)))) throw new Error('Invalid target or diagnosis name');
   const test = selectTest(args.test);
-  const settings = readJson<{ targets?: Record<string, unknown>; tirionModel?: unknown; nightSpendCapUsd?: unknown; tirionCallEstimateUsd?: unknown; workRoot?: unknown }>(join(root, 'night.config.json')) ?? {};
+  const settings = readJson<{ targets?: Record<string, unknown>; tirionModel?: unknown; nightSpendCapUsd?: unknown; tirionCallEstimateUsd?: unknown; workRoot?: unknown; detectiveModel?: unknown }>(join(root, 'night.config.json')) ?? {};
   const targets = settings.targets;
   const path = targets && Object.hasOwn(targets, args.target) ? targets[args.target] : undefined;
   if (typeof path !== 'string' || !path || isAbsolute(path)) throw new Error(`No relative repository path configured for ${args.target}`);
   const target = realpathSync(resolve(root, path));
   const config = workerConfig(settings);
   const workRoot = configuredWorkRoot(realpathSync(root), target, settings.workRoot);
-  const diagnosis = parseDiagnosis(readJson(join(root, 'fixtures', 'diagnoses', `${args.diagnosis}.json`)), test.id);
+  const fixture = args.detective ? undefined : parseDiagnosis(readJson(join(root, 'fixtures', 'diagnoses', `${args.diagnosis}.json`)), test.id);
   const runs = join(root, 'runs');
   const release = acquireNightLock(runs);
   try {
     const { dir, commit, failures, total, fingerprint, failureRate } = latestScoutEvidence(runs, target, test.id);
     cleanTirion(dir);
-    const emit = createNightLog(dir);
-    const log = (agent: string, text: string) => emit(agent, text.replace(/\b(?:gh[pousr]_\w+|github_pat_\w+|sk-[\w-]+)\b/g, '[redacted]'));
+    cleanTrial(dir);
+    const log = createNightLog(dir);
     const stopHeartbeat = startHeartbeat(log);
     try {
+      const diagnosis = fixture ?? await diagnose({ target, commit, test, failures, total, fingerprint }, detectiveModel(settings.detectiveModel), undefined,
+        { dir, workRoot, config, log, command });
+      if ('verdict' in diagnosis) { log('detective', diagnosis.reason); return diagnosis; }
       const id = flakeId(test.id);
       const context: WorkContext = { id, runId: randomUUID(), target, commit, dir, workRoot, test, diagnosis, assertion: fingerprint.assertion, config, log, command };
       log('scout', `${test.id} failed ${failures} of ${total} runs on ${commit}`);

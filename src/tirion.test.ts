@@ -33,6 +33,18 @@ const task = 'Use $(nothing) verbatim; do not execute it.';
 const options = (body: string) => ({ cwd, dir, id: 'job', task, command: fake(body), log: vi.fn() });
 const success = `write({exit_classification:'success', final_text:'done', usage:{session:{cost:{estimated_usd_micros:42}}}});`;
 
+it('passes build mode and its selected base model', async () => {
+  const result = await runTirion({ ...options(`write({exit_classification:'success', final_text:'answer', estimated_usd_micros:1});`),
+    model: 'gpt-6-luna' });
+  expect(result.verdict).toBe('done');
+  const invocation = vi.mocked(spawn).mock.lastCall;
+  expect(invocation?.[1]).toContain('--mode');
+  expect(invocation?.[1]).toContain('build');
+  expect(invocation?.[1]).not.toContain('--ask-base-model');
+  expect(invocation?.[1]).toContain('--build-base-model');
+  expect(invocation?.[1]).toContain('gpt-6-luna');
+});
+
 it('passes the fixed flags, a literal stdin task, the worktree and only the allowlisted environment', async () => {
   vi.stubEnv('GH_TOKEN', 'not-to-be-inherited');
   const config = workerConfig({ tirionModel: 'test-model', nightSpendCapUsd: 1 });

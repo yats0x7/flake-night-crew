@@ -71,6 +71,13 @@ it.each(['timeout', 'signal', 'crash', 'missing', 'empty', 'skipped', 'unhandled
   },
 );
 
+it('skips previously recorded proof slots and runs only missing slots on resume', async () => {
+  const make = (scenario: string) => trialRunner({ worktree: dir, dir: artifacts, test, trigger: 'demo', resumeDir: dir,
+    command: { file: process.execPath, args: ['--input-type=module', '-e', fake, '--', scenario, 'none'] } });
+  expect(await make('pass')('normal', 1, 'none')).toEqual([{ outcome: 'pass', markers: [] }]);
+  expect(await make('failure')('normal', 2, 'none')).toEqual([{ outcome: 'pass', markers: [] }, { outcome: 'fail', markers: [], fingerprint }]);
+});
+
 it('marks a launch error invalid', async () => {
   const run = trialRunner({ worktree: dir, dir: artifacts, test, trigger: 'demo', command: { file: join(dir, 'missing'), args: [] } });
   expect(await run('normal', 1, 'none')).toMatchObject([{ outcome: 'invalid', reason: expect.stringContaining('ENOENT') }]);

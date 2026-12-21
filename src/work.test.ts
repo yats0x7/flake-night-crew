@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { diagnose } from './agents/detective.ts';
 import { parseDiagnosis } from './agents/diagnosis.ts';
 import { publishProvedFix } from './agents/gatekeeper-pr.ts';
 import { writeJson } from './files.ts';
@@ -10,6 +11,7 @@ import { trialRunner } from './proof/trials.ts';
 import type { Trial } from './proof/trials.ts';
 import { main, parseWorkArgs, runWork } from './work.ts';
 
+vi.mock('./agents/detective.ts', async (original) => ({ ...await original<typeof import('./agents/detective.ts')>(), diagnose: vi.fn() }));
 vi.mock('./proof/trials.ts', async (original) => ({ ...await original<typeof import('./proof/trials.ts')>(), trialRunner: vi.fn() }));
 
 vi.mock('./agents/gatekeeper-pr.ts', async (original) => ({ ...await original<typeof import('./agents/gatekeeper-pr.ts')>(), publishProvedFix: vi.fn() }));
@@ -84,6 +86,8 @@ function trials(choose: (phase: string, index: number) => Trial = (phase) => pha
 
 it('validates CLI boundaries and the Detective shape, using only projected diagnosis fields', async () => {
   expect(parseWorkArgs(argv)).toEqual(args);
+  expect(parseWorkArgs([...argv.slice(0, -2), '--detective'])).toEqual({ target: 'demo', test: id, detective: true });
+  expect(() => parseWorkArgs([...argv, '--detective'])).toThrow('Usage:');
   expect(() => parseWorkArgs([])).toThrow('Usage:');
   for (const name of ['../race', 'race.json', '/absolute', 'RACE', 'my race', 'a_b']) {
     expect(() => parseWorkArgs([...argv.slice(0, -1), name])).toThrow('Invalid target or diagnosis name');
@@ -97,6 +101,17 @@ it('validates CLI boundaries and the Detective shape, using only projected diagn
   expect(parseDiagnosis(diagnosis, id)).not.toHaveProperty('referenceImplementation');
   vi.spyOn(console, 'error').mockImplementation(() => {});
   expect(await main([])).toBe(1);
+});
+
+it('uses the configured Detective for a manual run without reading a fixture diagnosis', async () => {
+  writeJson(join(root, 'night.config.json'), { workRoot, targets: { demo: './target' }, detectiveModel: 'ollama:qwen3:4b' });
+  rmSync(join(root, 'fixtures/diagnoses'), { recursive: true });
+  vi.mocked(diagnose).mockResolvedValue({ verdict: 'needs_human', reason: 'Diagnosis cause is unknown' });
+  await expect(runWork({ target: 'demo', test: id, detective: true }, root, worker())).resolves.toMatchObject({ verdict: 'needs_human' });
+  expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ target, failures: 1, total: 20, fingerprint }), 'ollama:qwen3:4b', undefined,
+    expect.objectContaining({ dir: night, workRoot, config: expect.objectContaining({ tirionModel: 'gpt-6.2-sol' }),
+      log: expect.any(Function), command: expect.objectContaining({ file: process.execPath }) }));
+  expect(trialRunner).not.toHaveBeenCalled();
 });
 
 it('hands off to a human without generating a prompt for unknown causes', async () => {

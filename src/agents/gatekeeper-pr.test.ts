@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { flakeId, publishProvedFix } from './gatekeeper-pr.ts';
+import { checkGate, finishPublication, flakeId, openDraft, publishProvedFix } from './gatekeeper-pr.ts';
 import { selectTest } from '../proof/trials.ts';
 
 vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }));
@@ -29,10 +29,13 @@ let remoteTree: string;
 let labels: object[];
 let checks: object[];
 let polls: number;
+let localHead: string;
+let currentPr: object;
 const calls = vi.mocked(execFileSync);
 const args = (tool: 'gh' | 'git') => calls.mock.calls.filter(([path]) => path.endsWith(`/${tool}`)).map(([, argv]) => argv as string[]);
-const publish = () => publishProvedFix({ tree: { path: '/fix', target: '/target', commit: base, dependencies: '' },
+const options = () => ({ tree: { path: '/fix', target: '/target', commit: base, dependencies: '' },
   paths: ['src/stock.ts'], records: { ...records, diagnosis: { ...records.diagnosis, evidence: [...records.diagnosis.evidence] } }, log });
+const publish = () => publishProvedFix(options());
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -45,6 +48,8 @@ beforeEach(() => {
   labels = [];
   checks = [withChecks([sonar('SUCCESS')])];
   polls = 0;
+  localHead = base;
+  currentPr = { headRefOid: head, isDraft: true, labels: [] };
   log.mockClear();
   calls.mockReset().mockImplementation((file, rawArgs) => {
     const argv = rawArgs as string[];
@@ -52,13 +57,14 @@ beforeEach(() => {
     if (file.endsWith('/gh')) {
       if (key === 'pr list') return JSON.stringify(pr);
       if (key === 'pr create') return url;
-      if (key === 'pr view') return JSON.stringify(checks[Math.min(polls++, checks.length - 1)]);
+      if (key === 'pr view') return JSON.stringify(argv[4].includes('statusCheckRollup') ? checks[Math.min(polls++, checks.length - 1)] : currentPr);
       if (key === 'label list') return JSON.stringify(labels);
       if (['pr edit', 'pr ready', 'label create'].includes(key)) return '';
     } else {
       if (key === 'remote get-url') return 'git@github.com:example/shop.git';
       if (argv[0] === 'ls-remote') return remote && `${remote}\t${ref}`;
       if (argv[0] === 'write-tree') return staged;
+      if (argv[0] === 'rev-parse') return localHead;
       if (argv[0] === 'log') return argv.at(-1) === 'HEAD' ? `${head}\n${staged}\n${base}` : `${remoteTree}\n${base}`;
       if (['--literal-pathspecs', 'commit', 'push', 'fetch'].includes(argv[0])) return '';
     }
@@ -113,6 +119,33 @@ it('recovers a prior push without an open PR and does not push again', async () 
   await expect(publish()).resolves.toEqual({ url, gate: 'passed' });
   expect(args('git').map(([cmd]) => cmd)).not.toContain('push');
   expect(args('gh').map(([, cmd]) => cmd)).toContain('create');
+});
+
+it('resumes a local commit made before the push without committing again', async () => {
+  localHead = head;
+  await expect(publish()).resolves.toEqual({ url, gate: 'passed' });
+  expect(args('git').map(([cmd]) => cmd)).not.toContain('commit');
+  expect(args('git').map(([cmd]) => cmd)).toContain('push');
+});
+
+it('re-reads the PR before finishing, removes a stale rejection label, and refuses an unseen head', async () => {
+  const opt = options();
+  const draft = openDraft(opt);
+  currentPr = { headRefOid: oldHead, isDraft: true };
+  expect(() => finishPublication(opt, draft, 'passed')).toThrow('PR changed');
+  currentPr = { headRefOid: head, isDraft: false, labels: [{ name: 'Needs-Human' }] };
+  const gate = await checkGate(opt.tree, draft, opt.log);
+  finishPublication(opt, draft, gate);
+  expect(args('gh')).toContainEqual(['pr', 'edit', url, '--remove-label', 'needs-human', '--repo', 'github.com/example/shop']);
+  expect(args('gh').map(([, cmd]) => cmd)).not.toContain('ready');
+});
+
+it('publishes inconclusive evidence in draft without claiming a passing gate', () => {
+  const opt = { ...options(), inconclusive: true };
+  finishPublication(opt, openDraft(opt), 'not checked (proof inconclusive)');
+  const create = calls.mock.calls.find(([, argv]) => (argv as string[])[1] === 'create');
+  expect(create?.[2]).toMatchObject({ input: expect.stringContaining('INCONCLUSIVE: trigger fired only 0 of 17 times') });
+  expect(args('gh').map(([, cmd]) => cmd)).not.toContain('ready');
 });
 
 it('returns a changed PR to draft and waits for the pushed head rather than accepting a stale pass', async () => {

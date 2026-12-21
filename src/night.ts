@@ -2,13 +2,20 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { detectiveModel } from './agents/detective.ts';
 import { readJson } from './files.ts';
+import { cleanTrial } from './proof/trials.ts';
+import { configuredWorkRoot } from './proof/worktree.ts';
+import { activeFlake, claimFlake, finishFlake, readQueue } from './queue.ts';
+import { workCheckpoint, workFlake } from './work-flake.ts';
+import type { workTools } from './work-flake.ts';
 import { createNightLog, startHeartbeat } from './log.ts';
 import { acquireNightLock, openNight, saveNight } from './night-state.ts';
 import { currentCommit, roundCheckpoint, scoutRound } from './scout/round.ts';
 import { cleanSuite } from './scout/run-suite.ts';
 import type { SuiteCommand } from './scout/run-suite.ts';
-import { cleanTirion } from './tirion.ts';
+import { cleanTirion, nightWorkStopReason, workerConfig } from './tirion.ts';
+import type { WorkerConfig } from './tirion.ts';
 
 export function parseNightArgs(args: string[]) {
   const { values } = parseArgs({ args, options: { target: { type: 'string' }, hours: { type: 'string' } } });
@@ -41,40 +48,71 @@ type NightOptions = {
   root?: string;
   command?: SuiteCommand;
   now?: () => number;
+  settings?: Partial<WorkerConfig> & { workRoot?: unknown; detectiveModel?: unknown };
+  tools?: typeof workTools;
+  scout?: typeof scoutRound;
 };
 
-export async function runNight({ target, hours, root = resolve('runs'), command, now = Date.now }: NightOptions) {
+export async function runNight({ target, hours, root = resolve('runs'), command, now = Date.now, tools, scout = scoutRound,
+  settings = readJson<NightOptions['settings']>(join(projectRoot, 'night.config.json')) ?? {} }: NightOptions) {
   const repo = realpathSync(target);
   currentCommit(repo);
+  const config = workerConfig(settings);
+  const model = detectiveModel(settings.detectiveModel);
+  const workRoot = configuredWorkRoot(realpathSync(projectRoot), repo, settings.workRoot);
   const release = acquireNightLock(root);
-  let stop = false;
-  const requestStop = () => { stop = true; };
+  const drain = new AbortController();
+  const requestStop = () => drain.abort();
   process.on('SIGINT', requestStop);
   process.on('SIGTERM', requestStop);
   try {
     const { dir, state, resumed } = openNight(root, repo, hours, now());
     cleanSuite(dir);
     cleanTirion(dir);
+    cleanTrial(dir);
     const log = createNightLog(dir, () => new Date(now()));
     if (resumed) {
-      const saved = roundCheckpoint(dir, state.batch);
-      const step = saved?.nextNodeIds[0] ?? (saved ? 'run_batch' : 'input');
+      const active = activeFlake(readQueue(dir));
+      const saved = active ? workCheckpoint(dir, active.runId) : roundCheckpoint(dir, state.batch);
+      const step = saved?.nextNodeIds[0] ?? (active ? (saved ? 'finish' : 'diagnose') : saved ? 'run_batch' : 'input');
       log('night', `resumed from step ${step}`);
     } else {
       log('night', `started scouting ${repo}`);
     }
     const stopHeartbeat = startHeartbeat(log);
-    const stopping = () => stop || now() >= state.endAt;
+    const stopping = () => drain.signal.aborted || now() >= state.endAt;
+    const blocked = () => {
+      if (state.workBlocked) return true;
+      const reason = nightWorkStopReason(dir, config);
+      if (!reason) return false;
+      state.workBlocked = true;
+      saveNight(dir, state);
+      log('night', `${reason}; continuing Scout only`);
+      return true;
+    };
     try {
       let recovering = resumed;
-      while (!stop && (recovering || !stopping())) {
+      while (!drain.signal.aborted && (recovering || !stopping())) {
         recovering = false;
-        if (await scoutRound({ dir, target: repo, batch: state.batch, command, log, stopping })) {
-          state.batch++;
+        if (state.pendingWork === undefined) {
+          if (!await scout({ dir, target: repo, batch: state.batch, command, log, stopping })) continue;
+          state.pendingWork = state.batch++;
           saveNight(dir, state);
         }
+        if (drain.signal.aborted) break;
+        const queue = readQueue(dir);
+        const flake = activeFlake(queue) ?? (!blocked() && !stopping() ? claimFlake(dir, queue, state.pendingWork) : undefined);
+        if (flake) {
+          const outcome = await workFlake({ flake, dir, target: repo, workRoot, model, config, log, command, tools, drain: drain.signal });
+          if (!outcome) break;
+          finishFlake(dir, flake, outcome);
+          log('work', `${flake.testId}: ${outcome.verdict}${outcome.reason ? `: ${outcome.reason}` : ''}`);
+          blocked();
+        }
+        delete state.pendingWork;
+        saveNight(dir, state);
       }
-      state.finished = now() >= state.endAt;
+      state.finished = now() >= state.endAt && !activeFlake(readQueue(dir));
       saveNight(dir, state);
       log('night', state.finished ? 'finished scouting' : 'stopped cleanly; can resume');
       return dir;

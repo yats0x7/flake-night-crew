@@ -6,6 +6,7 @@ import {
 import type { AgentWorkflowCheckpoint } from '@future-agi/omega-core';
 import { readJson, writeJson } from '../files.ts';
 import { git } from '../git.ts';
+import { readQueue, saveQueue } from '../queue.ts';
 import type { NightLog } from '../log.ts';
 import { BATCH_SIZE, classifyCommit, openResults, runIdFor } from './results.ts';
 import { runSuite } from './run-suite.ts';
@@ -30,7 +31,6 @@ export function currentCommit(target: string): string {
   return git(target, 'rev-parse', '--verify', 'HEAD').trim();
 }
 
-type QueuedFlake = { commit: string; testId: string; status: 'open'; attempts: number };
 type RoundOptions = RunSuiteOptions & { batch: number; log: NightLog; stopping: () => boolean };
 
 export async function scoutRound(options: RoundOptions): Promise<boolean> {
@@ -68,8 +68,7 @@ export async function scoutRound(options: RoundOptions): Promise<boolean> {
       const commit = currentCommit(target);
       const tests = classifyCommit(results.all(), commit);
       writeJson(join(dir, 'stats.json'), { commit, tests });
-      const queuePath = join(dir, 'queue.json');
-      const queue = readJson<QueuedFlake[]>(queuePath) ?? [];
+      const queue = readQueue(dir);
       const known = new Set(queue.filter((item) => item.commit === commit).map((item) => item.testId));
       const added: Array<[string, number, number]> = [];
       for (const [testId, { label, failures, runs }] of Object.entries(tests)) {
@@ -77,7 +76,7 @@ export async function scoutRound(options: RoundOptions): Promise<boolean> {
         queue.push({ commit, testId, status: 'open', attempts: 0 });
         added.push([testId, failures, runs]);
       }
-      writeJson(queuePath, queue);
+      saveQueue(dir, queue);
       for (const [testId, failures, runs] of added) log('scout', `flaky: ${JSON.stringify(testId)} failed ${failures} of ${runs}`);
       return Object.keys(tests).length;
     },

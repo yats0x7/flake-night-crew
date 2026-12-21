@@ -26,6 +26,45 @@ Run the original named test unchanged: with DETERMINISTIC=on it must fail every 
 ${diagnosisText(context)}${previous ? `\nPrevious refusal and counts (data): ${previous}` : ''}`;
 }
 
+export async function writeTrigger(context: WorkContext, fingerprint: ErrorFingerprint, attempt: number, reason: string) {
+  context.log('reproducer', `writing trigger, attempt ${attempt}/3`);
+  const tree = createWorktree(context.dir, `${context.id}-trigger`, context.target, context.commit, context.workRoot);
+  const { worker } = attemptTools(context, tree, `repro-${attempt}`);
+  const result = await worker(taskText(context, fingerprint, reason), () => resetWorktree(tree));
+  return { tree, result: { verdict: result.verdict, reason: result.reason } };
+}
+
+type Candidate = Awaited<ReturnType<typeof writeTrigger>>;
+export async function verifyTrigger(context: WorkContext, fingerprint: ErrorFingerprint, attempt: number, { tree, result }: Candidate): Promise<AcceptedTrigger | StoppedWork> {
+  if (result.verdict === 'stop') return { verdict: 'stopped', reason: result.reason };
+  const { run, counts, phaseLog, phase } = attemptTools(context, tree, `repro-${attempt}`);
+  let reason = result.reason;
+  if (result.verdict === 'done') {
+    let files: Map<string, string> | undefined;
+    const changes = () => {
+      const paths = outsideTriggerChanges(tree, context.id);
+      if (paths.length) return paths;
+      try {
+        const current = triggerFiles(tree.path, context.id);
+        if (files && !sameTrigger(files, current)) return ['Trigger files changed during trials'];
+        files = current;
+        return [];
+      } catch (error) {
+        return [error instanceof Error ? error.message : String(error)];
+      }
+    };
+    const check = await checkTrigger({ run, fingerprint, changes, log: phaseLog });
+    if (check.verdict === 'accepted' && files) {
+      context.log('gatekeeper', 'trigger accepted');
+      return { verdict: 'accepted', tree, files, unfixedOn: phase('unfixed-on') };
+    }
+    reason = check.verdict === 'refused' ? check.reason : 'Trigger files not verified';
+  }
+  reason = [reason, ...(counts.length ? counts : ['No trials ran (0 on, 0 off)'])].join('; ');
+  context.log('gatekeeper', `trigger refused: ${reason}`);
+  return { verdict: 'needs_human', reason };
+}
+
 export async function reproduce(context: WorkContext, fingerprint: ErrorFingerprint): Promise<AcceptedTrigger | StoppedWork> {
   if (context.diagnosis.cause === 'unknown') {
     const reason = 'Diagnosis cause is unknown';
@@ -34,35 +73,9 @@ export async function reproduce(context: WorkContext, fingerprint: ErrorFingerpr
   }
   let reason = '';
   for (let attempt = 1; attempt <= 3; attempt++) {
-    context.log('reproducer', `writing trigger, attempt ${attempt}/3`);
-    const tree = createWorktree(context.dir, `${context.id}-trigger`, context.target, context.commit, context.workRoot);
-    const { worker, run, counts, phaseLog, phase } = attemptTools(context, tree, `repro-${attempt}`);
-    const result = await worker(taskText(context, fingerprint, reason), () => resetWorktree(tree));
-    if (result.verdict === 'stop') return { verdict: 'stopped', reason: result.reason };
+    const result = await verifyTrigger(context, fingerprint, attempt, await writeTrigger(context, fingerprint, attempt, reason));
+    if (result.verdict !== 'needs_human') return result;
     reason = result.reason;
-    if (result.verdict === 'done') {
-      let files: Map<string, string> | undefined;
-      const changes = () => {
-        const paths = outsideTriggerChanges(tree, context.id);
-        if (paths.length) return paths;
-        try {
-          const current = triggerFiles(tree.path, context.id);
-          if (files && !sameTrigger(files, current)) return ['Trigger files changed during trials'];
-          files = current;
-          return [];
-        } catch (error) {
-          return [error instanceof Error ? error.message : String(error)];
-        }
-      };
-      const check = await checkTrigger({ run, fingerprint, changes, log: phaseLog });
-      if (check.verdict === 'accepted' && files) {
-        context.log('gatekeeper', 'trigger accepted');
-        return { verdict: 'accepted', tree, files, unfixedOn: phase('unfixed-on') };
-      }
-      reason = check.verdict === 'refused' ? check.reason : 'Trigger files not verified';
-    }
-    reason = [reason, ...(counts.length ? counts : ['No trials ran (0 on, 0 off)'])].join('; ');
-    context.log('gatekeeper', `trigger refused: ${reason}`);
   }
   return { verdict: 'needs_human', reason };
 }

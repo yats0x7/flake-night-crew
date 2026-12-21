@@ -11,23 +11,25 @@ export const flakeId = (testId: string) => createHash('sha256').update(testId).d
 const intervalMs = 30_000;
 const waitMs = 15 * 60_000;
 type Gate = 'passed' | 'failed' | 'timed out';
+const inconclusiveGate = 'not checked (proof inconclusive)' as const;
+type PublicationGate = Gate | typeof inconclusiveGate;
 type Records = {
   before: { failures: number; total: number }; unfixedOn: PhaseCounts; fixedOn: PhaseCounts; fixedNormal: PhaseCounts;
   diagnosis: Diagnosis; test: TestSelection;
 };
-type PullRequest = { url: string; headRefOid: string; isCrossRepository: boolean; isDraft: boolean };
+type PullRequest = { url: string; headRefOid: string; isCrossRepository: boolean; isDraft: boolean; labels?: { name: string }[] };
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const line = (text: string) => text.replace(/[\r\n]+/g, ' ').trim();
 const shellQuote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
-function body({ before, unfixedOn, fixedOn, fixedNormal, diagnosis, test }: Records, gate: Gate | 'pending') {
+function body({ before, unfixedOn, fixedOn, fixedNormal, diagnosis, test }: Records, gate: PublicationGate | 'pending') {
   const cause = [diagnosis.cause, ...diagnosis.evidence.map(line).filter(Boolean)].join('; ');
   const command = `DETERMINISTIC=on SCHEDULE_LOG="$(mktemp)" node node_modules/vitest/vitest.mjs run ${shellQuote(`./${test.file}`)} --config repro/${flakeId(test.id)}/vitest.config.ts --configLoader=runner --no-cache${test.project ? ` --project ${shellQuote(test.project)}` : ''}`;
   const ticks = '`'.repeat(1 + Math.max(0, ...(command.match(/`+/g) ?? []).map((run) => run.length)));
   return `\`\`\`text
 Before:   failed ${before.failures} of ${before.total} normal runs
 Forced:   failed ${unfixedOn.failed} of ${unfixedOn.total} with the trigger
-Fixed:    passed ${fixedOn.passed} of ${fixedOn.total} with the trigger, ${fixedNormal.passed} of ${fixedNormal.total} without
+Fixed:    passed ${fixedOn.passed} of ${fixedOn.total} with the trigger, ${fixedNormal.passed} of ${fixedNormal.total} without${gate === inconclusiveGate ? `; INCONCLUSIVE: trigger fired only ${fixedOn.fired} of ${fixedOn.total} times` : ''}
 Cause:    ${cause}
 Impact:   ${line(diagnosis.userImpact)}
 SonarQube: ${gate}
@@ -88,9 +90,10 @@ async function waitForGate(gh: ReturnType<typeof github>, url: string, head: str
   return 'timed out';
 }
 
-export async function publishProvedFix({ tree, paths, records, log }: {
-  tree: Worktree; paths: string[]; records: Records; log: NightLog;
-}): Promise<{ url: string; gate: Gate }> {
+type PublishOptions = { tree: Worktree; paths: string[]; records: Records; log: NightLog; inconclusive?: boolean };
+type Draft = { url: string; head: string; draft: boolean; repo: string };
+
+export function openDraft({ tree, paths, records, log, inconclusive }: PublishOptions): Draft {
   const id = flakeId(records.test.id);
   const branch = `flake/${id}`;
   const ref = `refs/heads/${branch}`;
@@ -121,7 +124,8 @@ export async function publishProvedFix({ tree, paths, records, log }: {
       gh(['pr', 'ready', url, '--undo']);
       draft = true;
     }
-    git('commit', '-m', title);
+    const localHead = git('rev-parse', 'HEAD');
+    if (localHead === tree.commit) git('commit', '-m', title);
     const [newHead, committedTree, parent] = git('log', '-1', '--format=%H%n%T%n%P', 'HEAD').split('\n');
     if (!oid.test(newHead) || committedTree !== stagedTree || parent !== tree.commit) throw new Error('Commit differs from the proved fix');
     head = newHead;
@@ -130,15 +134,33 @@ export async function publishProvedFix({ tree, paths, records, log }: {
     log('gatekeeper', `pushed ${branch} to origin`);
   }
   if (!url) {
-    url = prUrl(gh(['pr', 'create', '--draft', '--head', branch, '--title', title, '--body-file', '-'], body(records, 'pending')), repo);
+    url = prUrl(gh(['pr', 'create', '--draft', '--head', branch, '--title', title, '--body-file', '-'], body(records, inconclusive ? inconclusiveGate : 'pending')), repo);
     log('gatekeeper', `opened draft PR ${url}`);
   }
 
-  const gate = await waitForGate(gh, url, head);
+  return { url, head, draft, repo };
+}
+
+export async function checkGate(tree: Worktree, { url, head, repo }: Draft, log: NightLog): Promise<Gate> {
+  const gate = await waitForGate(github(tree.path, repo), url, head);
   log('gatekeeper', `SonarQube quality gate ${gate}${gate === 'timed out' ? ' after 15 minutes' : ''}`);
+  return gate;
+}
+
+export function finishPublication({ tree, records, log }: PublishOptions, { url, repo, head, draft: wasDraft }: Draft, gate: PublicationGate, refresh = true) {
+  const gh = github(tree.path, repo);
+  let draft = wasDraft;
+  let needsHuman = false;
+  if (refresh) {
+    const current = JSON.parse(gh(['pr', 'view', url, '--json', 'headRefOid,isDraft,labels'])) as PullRequest;
+    if (current.headRefOid !== head || typeof current.isDraft !== 'boolean') throw new Error('PR changed before publication finished');
+    draft = current.isDraft;
+    needsHuman = current.labels?.some(({ name }) => name.toLowerCase() === 'needs-human') ?? false;
+  }
   if (gate !== 'passed' && !draft) gh(['pr', 'ready', url, '--undo']);
   gh(['pr', 'edit', url, '--body-file', '-'], body(records, gate));
   if (gate === 'passed') {
+    if (needsHuman) gh(['pr', 'edit', url, '--remove-label', 'needs-human']);
     if (draft) gh(['pr', 'ready', url]);
     log('gatekeeper', `ready for review: ${url}`);
   } else {
@@ -150,4 +172,11 @@ export async function publishProvedFix({ tree, paths, records, log }: {
     log('gatekeeper', `needs-human: ${url} (SonarQube ${gate})`);
   }
   return { url, gate };
+}
+
+export async function publishProvedFix(options: PublishOptions): Promise<{ url: string; gate: Gate }> {
+  const draft = openDraft(options);
+  const gate = await checkGate(options.tree, draft, options.log);
+  finishPublication(options, draft, gate, false);
+  return { url: draft.url, gate };
 }
