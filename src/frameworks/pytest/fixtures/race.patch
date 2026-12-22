@@ -1,0 +1,29 @@
+diff --git a/shop/checkout.py b/shop/checkout.py
+index 2a39960..c3dc2de 100644
+--- a/shop/checkout.py
++++ b/shop/checkout.py
+@@ -1,3 +1,4 @@
++import threading
+ import uuid
+ from dataclasses import dataclass
+ 
+@@ -37,6 +38,8 @@ class Shop:
+     def __init__(self, store=None, pay=demo_payment):
+         self.store = store or MemoryStore()
+         self.pay = pay
++        # Held from the stock check through the stock write, so two checkouts can't sell the same unit.
++        self._stock_lock = threading.Lock()
+ 
+     def add_to_cart(self, cart_id, sku, quantity):
+         if not isinstance(quantity, int) or quantity <= 0:
+@@ -57,6 +60,10 @@ class Shop:
+         return Quote(subtotal, coupon_discount(coupon, subtotal))
+ 
+     def checkout(self, cart_id, payment_token, coupon_code=None):
++        with self._stock_lock:
++            return self._checkout(cart_id, payment_token, coupon_code)
++
++    def _checkout(self, cart_id, payment_token, coupon_code):
+         items = self.store.get_cart(cart_id)
+         if not items:
+             raise ShopError(400, "Cart is empty")

@@ -58,7 +58,7 @@ export function detectiveSources({ target, commit, test }: DetectiveInput): Sour
     if (!included.has(file)) append(file);
     if (files.length === 7) break;
     if (adapter) {
-      for (const candidate of adapter.imports(file, lines.join('\n'))) if (blobs.has(candidate) && !included.has(candidate)) pending.add(candidate);
+      for (const candidate of adapter.imports(file, lines.join('\n'), [...blobs.keys()])) if (blobs.has(candidate) && !included.has(candidate)) pending.add(candidate);
       continue;
     }
     for (const { fileName } of ts.preProcessFile(lines.join('\n'), true, true).importedFiles) {

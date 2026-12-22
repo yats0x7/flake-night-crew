@@ -59,7 +59,7 @@ export function checkDiff({ tree, id, trigger, bugIsIn, testFile }: Options): Di
     if (!codePath(path) && path !== testFile) continue;
     const before = tracked.has(path) ? git(cwd, 'show', `${commit}:${path}`) : '';
     if (!stat && path === testFile) return reject(`Fix deletes the selected test: ${path}`);
-    const reason = diffPolicy(path, before, after);
+    const reason = diffPolicy(path, before, after, cwd);
     if (reason) return reject(`Fix ${reason}: ${path}`);
     const configFile = (!path.includes('/') && /^config\.[^.]+$/.test(path)) || path.startsWith('.github/')
       || /(?:^|\/)[^/]+\.config\.[^.]+$/.test(path);

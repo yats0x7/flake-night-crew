@@ -1,0 +1,34 @@
+diff --git a/src/shop.js b/src/shop.js
+index 475260f..1ddb653 100644
+--- a/src/shop.js
++++ b/src/shop.js
+@@ -11,6 +11,8 @@ class ShopError extends Error {
+   }
+ }
+ 
++const checkoutQueues = new WeakMap();
++
+ class Shop {
+   constructor(store = new MemoryStore(), pay = demoPayment) {
+     this.store = store;
+@@ -41,6 +43,20 @@ class Shop {
+   }
+ 
+   async checkout(cartId, options) {
++    // Serialize the stock check through the stock write for this store.
++    const previous = checkoutQueues.get(this.store);
++    const { promise, resolve } = Promise.withResolvers();
++    checkoutQueues.set(this.store, promise);
++    try {
++      await previous;
++      return await this.checkoutWithStockLock(cartId, options);
++    } finally {
++      resolve();
++      if (checkoutQueues.get(this.store) === promise) checkoutQueues.delete(this.store);
++    }
++  }
++
++  async checkoutWithStockLock(cartId, options) {
+     const cart = await this.getCart(cartId);
+     if (cart.length === 0) throw new ShopError(400, 'Cart is empty');
+ 

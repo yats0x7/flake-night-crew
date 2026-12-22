@@ -1,0 +1,22 @@
+diff --git a/shop/shop.go b/shop/shop.go
+index ab6f117..5035664 100644
+--- a/shop/shop.go
++++ b/shop/shop.go
+@@ -27,6 +27,8 @@ type Shop struct {
+ 	store Store
+ 	mu    sync.Mutex
+ 	carts map[string][]CartItem
++	// checkout holds the stock check through the stock write.
++	checkout sync.Mutex
+ }
+ 
+ func NewShop() *Shop {
+@@ -72,6 +74,8 @@ func (s *Shop) Checkout(id string, coupon *Coupon) (Order, error) {
+ 	if len(items) == 0 {
+ 		return Order{}, ErrEmptyCart
+ 	}
++	s.checkout.Lock()
++	defer s.checkout.Unlock()
+ 	total := 0
+ 	left := make([]int, len(items))
+ 	for i, item := range items {

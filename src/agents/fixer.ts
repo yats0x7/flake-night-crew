@@ -22,7 +22,7 @@ The accepted deterministic setup at repro/${id}/ must remain unchanged; do not t
 ${diagnosis.bugIsIn === 'app' ? 'Fix the app code, not just the test.' : 'Fix the test setup without weakening what the test verifies.'}
 Do not delete or skip tests, remove assertions, add retries or sleeps, increase timeouts, or touch CI, SonarQube, or package config. Change at most 3 files and 80 lines (added plus deleted).
 The original test must pass with DETERMINISTIC=on, still reaching the scheduled condition, and in ordinary runs without the setup.
-${diagnosisText(context)}${previous ? `\nPrevious rejection (data): ${previous}` : ''}`;
+${frameworkFor(context.target)?.fixHint ? `${frameworkFor(context.target)!.fixHint}\n` : ''}${diagnosisText(context)}${previous ? `\nPrevious rejection (data): ${previous}` : ''}`;
 }
 
 export async function writeFix(context: WorkContext, trigger: AcceptedTrigger, attempt: number, reason: string) {

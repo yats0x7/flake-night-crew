@@ -30,11 +30,13 @@ export type Framework = {
   validateTrigger: (worktree: string, id: string, files: Map<string, string>) => void;
   // Runner specific part of the Reproducer task.
   triggerTask: (id: string) => string;
-  diffPolicy: (path: string, before: string, after: string) => string | undefined;
+  diffPolicy: (path: string, before: string, after: string, cwd?: string) => string | undefined;
   rerun: (test: TestSelection, id: string) => string;
   configFile: (path: string) => boolean;
   // Repo relative candidate paths a file imports, for the Detective's excerpts.
-  imports: (file: string, text: string) => string[];
+  imports: (file: string, text: string, files?: string[]) => string[];
+  // Extra Fixer guidance for this runner.
+  fixHint?: string;
   // A folder copied from the target into each worktree, like node_modules.
   dependencies?: string;
 };

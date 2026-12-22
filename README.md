@@ -26,6 +26,31 @@ Target: [night-shop](https://github.com/yats0x7/night-shop), a small TypeScript 
 - Pull-the-plug: `kill -9` in the middle of a Scout batch. The restart logged `resumed from step run_batch` and wrote 71 runs with 71 unique ids. Nothing ran twice.
 - 7 hour night (`runs/2026-12-21T11-40-58+05-30-076`): 7.00 hours, 14,821 suite runs, 84 heartbeats, $0.89. The race failed 1,627 times and the coupon test 1,511. The coupon fix was proved with nobody touching it: forced 20 of 20 fail, then 20 of 20 and 30 of 30 pass. The race and cart flakes stopped at two bugs in our own checks (a valid gated config spread got refused, and the Detective got failed for citing a file it wasn't shown). Both are fixed now, and the race trigger from that night passes the check.
 
+## Test runners
+
+The crew picks the runner from the target repo:
+
+| Runner | Detected by | Trigger file | Scout shuffles with |
+|---|---|---|---|
+| Vitest | `vitest` in package.json (the default) | `repro/<id>/vitest.config.ts` | `--sequence.shuffle --sequence.seed` |
+| Jest | `jest` in package.json | `repro/<id>/setup.js`, added to `setupFilesAfterEnv` by a config the crew writes | `--randomize --seed` |
+| pytest | `pyproject.toml`, `pytest.ini`, `setup.cfg`, `tox.ini` or `conftest.py` and no package.json | `repro/<id>/trigger.py`, loaded with `-p trigger` | the crew's own plugin, `src/frameworks/pytest/scout_plugin.py` |
+| Go | `go.mod` | `repro/<id>/trigger_test.go`, placed in the package with `go test -overlay` | `-shuffle=<seed>` |
+
+Each runner has its own trigger rules and diff rules in the same spirit as the Vitest ones: the trigger only acts when `DETERMINISTIC=on`, only appends to `SCHEDULE_LOG`, and can't import anything risky. The fix can't skip tests, drop assertions, add retries, raise timeouts or add sleeps. Python and Go are checked with their own parsers (`src/frameworks/pytest/*.py`, `src/frameworks/go/checker/`).
+
+pytest targets need a `.venv` with pytest in the target checkout. Go targets need Go at `/opt/homebrew/bin`, `/usr/local/go/bin` or `/usr/local/bin`.
+
+For each new runner the race from night-shop was rebuilt in a small demo repo and proved end to end with a hand-written trigger and fix (`src/frameworks/<runner>/fixtures/`), no model calls:
+
+| Runner | Trigger on | Trigger off | Fixed, trigger on | Fixed, normal runs |
+|---|---|---|---|---|
+| Jest | failed 20/20 | passed 19/20 | passed 20/20 | passed 59/59 |
+| pytest | failed 20/20 | passed 18/20 | passed 20/20 | passed 49/49 |
+| Go | failed 20/20 | passed 7/20 | passed 20/20 | passed 30/30 |
+
+Tirion hasn't run a whole night against Jest, pytest or Go targets yet. Vitest is the one with real nights behind it.
+
 ## Run it
 
 Node 22.18 or newer, Tirion on your PATH, the GitHub CLI logged in.
@@ -58,7 +83,9 @@ To check one test by hand: `npm run work -- --target night-shop --test '<Scout t
 
 ## Limits I know about
 
-- Vitest and TypeScript only for now.
+- Jest can't force an order flake inside one file yet, since a trigger can only order whole files.
+- The Go trigger rules work on syntax only, and Go retry detection is by name (`Retry*`, `Eventually*`).
+- pytest plugins installed in the target's venv still load during runs.
 - The spend cap can go over by one Tirion call.
 - A trigger could in theory find the answer key by walking up from the work folder with relative paths. The key isn't in the target repo, but it's on the same disk.
 - The OpenAI filter flags tasks worded around "forcing" failures, so the trigger switch is called `DETERMINISTIC=on`/`off` and the task text stays plain.
