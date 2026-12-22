@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { agent, agentStep, AgentWorkflowRunner, createProviderFromModel, defineWorkflow, OmegaRuntime, ProviderRegistry } from '@future-agi/omega-core';
 import type { ModelProvider } from '@future-agi/omega-core';
 import type { ErrorFingerprint } from '../classify.ts';
+import { frameworkFor } from '../frameworks/index.ts';
 import { git } from '../git.ts';
 import { additions, fileHashes, trackedFiles } from '../proof/integrity.ts';
 import { createWorktree, dependenciesIntact, removeWorktree } from '../proof/worktree.ts';
@@ -42,8 +43,9 @@ export function detectiveSources({ target, commit, test }: DetectiveInput): Sour
     included.add(file);
   };
   append(test.file);
+  const adapter = frameworkFor(target);
   const projectConfigs = [...blobs.keys()]
-    .filter((file) => /^vitest\.(?:config|workspace)\..+$/.test(file))
+    .filter((file) => adapter ? adapter.configFile(file) : /^vitest\.(?:config|workspace)\..+$/.test(file))
     .sort((a, b) => a.localeCompare(b));
   for (const file of projectConfigs) {
     if (files.length === 7) break;
@@ -55,6 +57,10 @@ export function detectiveSources({ target, commit, test }: DetectiveInput): Sour
     const lines = text ? text.replace(/\r?\n$/, '').split(/\r?\n/).slice(0, 400) : [];
     if (!included.has(file)) append(file);
     if (files.length === 7) break;
+    if (adapter) {
+      for (const candidate of adapter.imports(file, lines.join('\n'))) if (blobs.has(candidate) && !included.has(candidate)) pending.add(candidate);
+      continue;
+    }
     for (const { fileName } of ts.preProcessFile(lines.join('\n'), true, true).importedFiles) {
       if (!/^\.\.?\//.test(fileName)) continue;
       const path = posix.join(posix.dirname(file), fileName);

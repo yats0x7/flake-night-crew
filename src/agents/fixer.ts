@@ -4,6 +4,7 @@ import { checkDiff } from '../proof/diff-check.ts';
 import type { PhaseCounts } from '../proof/check-trigger.ts';
 import { proveFix } from '../proof/prove-fix.ts';
 import { sameTrigger, triggerFiles } from '../proof/trigger-files.ts';
+import { frameworkFor } from '../frameworks/index.ts';
 import { createWorktree, resetWorktree } from '../proof/worktree.ts';
 import type { Worktree } from '../proof/worktree.ts';
 import type { AcceptedTrigger, StoppedWork } from './reproducer.ts';
@@ -16,7 +17,7 @@ type FixResult = StoppedWork | ({ verdict: 'proved'; capped: boolean } | { verdi
 
 function taskText(context: WorkContext, previous: string) {
   const { diagnosis, id } = context;
-  return `Fix the cause of this existing intermittent test, not the symptom. ${workerSafety}
+  return `Fix the cause of this existing intermittent test, not the symptom. ${workerSafety(frameworkFor(context.target)?.language)}
 The accepted deterministic setup at repro/${id}/ must remain unchanged; do not touch anything in repro/.
 ${diagnosis.bugIsIn === 'app' ? 'Fix the app code, not just the test.' : 'Fix the test setup without weakening what the test verifies.'}
 Do not delete or skip tests, remove assertions, add retries or sleeps, increase timeouts, or touch CI, SonarQube, or package config. Change at most 3 files and 80 lines (added plus deleted).

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { ErrorFingerprint } from '../classify.ts';
 import { readJson, writeJson } from '../files.ts';
 import { childEnv } from '../git.ts';
+import { frameworkFor } from '../frameworks/index.ts';
 import type { SuiteEvidence } from './reporter.ts';
 
 export type SuiteTest = {
@@ -84,13 +85,15 @@ export async function runSuite(slot: Slot, options: RunSuiteOptions): Promise<Ru
   const output = join(scratch, 'vitest.json');
   const evidence = join(scratch, 'evidence.json');
   const command = options.command ?? { file: process.execPath, args: [join(target, 'node_modules/vitest/vitest.mjs')] };
+  const adapter = options.command ? undefined : frameworkFor(target);
   const invalid = { ...slot, valid: false, tests: [] };
   mkdirSync(scratch, { recursive: true });
   try {
-    const child = spawn(command.file, [...command.args, 'run', '--sequence.shuffle', `--sequence.seed=${slot.seed}`,
+    const invocation = adapter?.suite(target, slot.seed, scratch);
+    const child = spawn(invocation?.file ?? command.file, invocation?.args ?? [...command.args, 'run', '--sequence.shuffle', `--sequence.seed=${slot.seed}`,
       '--reporter=json', `--outputFile=${output}`, `--reporter=${reporter}`], {
       cwd: target,
-      env: { ...childEnv(), SCOUT_EVIDENCE: evidence },
+      env: { ...childEnv(), ...invocation?.env, SCOUT_EVIDENCE: evidence },
       detached: true,
       stdio: 'ignore',
     });
@@ -107,7 +110,7 @@ export async function runSuite(slot: Slot, options: RunSuiteOptions): Promise<Ru
       try {
         const code = await closed;
         if (launchError || timedOut || (code !== 0 && code !== 1)) return invalid;
-        const tests = readTests(target, output, evidence, code);
+        const tests = adapter ? adapter.read(target, scratch, code) : readTests(target, output, evidence, code);
         return tests ? { ...slot, valid: true, tests } : invalid;
       } finally {
         clearTimeout(timer);

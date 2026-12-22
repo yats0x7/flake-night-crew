@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { childEnv, git } from '../git.ts';
+import { frameworkFor } from '../frameworks/index.ts';
 import { additions, dependencyManifest, fileHashes, inside, trackedFiles } from './integrity.ts';
 
 export type Worktree = { path: string; target: string; commit: string; dependencies: string };
@@ -30,12 +31,22 @@ export function removeWorktree({ target, path }: Worktree): void {
   if (entries.includes(`worktree ${path}`)) git(target, 'worktree', 'remove', '--force', '--', path);
 }
 
+const dependencyDir = (target: string) => {
+  const adapter = frameworkFor(target);
+  return adapter ? adapter.dependencies : 'node_modules';
+};
+
 export function resetWorktree(tree: Worktree): void {
-  const dependencies = realpathSync(join(tree.target, 'node_modules'));
+  const folder = dependencyDir(tree.target);
+  const dependencies = folder && realpathSync(join(tree.target, folder));
   removeWorktree(tree);
   git(tree.target, 'worktree', 'add', '--detach', '--', tree.path, tree.commit);
+  if (!folder || !dependencies) {
+    tree.dependencies = '';
+    return;
+  }
   try {
-    const copy = join(tree.path, 'node_modules');
+    const copy = join(tree.path, folder);
     if (process.platform !== 'darwin' || spawnSync('/bin/cp', ['-cR', dependencies, copy], { env: childEnv() }).status !== 0) {
       rmSync(copy, { recursive: true, force: true });
       cpSync(dependencies, copy, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
@@ -93,8 +104,11 @@ export function outsideTriggerChanges(tree: Worktree, id: string): string[] {
 }
 
 export function dependenciesIntact(tree: Worktree): boolean {
+  const folder = dependencyDir(tree.target);
+  // Runners without a copied dependency folder (pytest, Go) keep theirs outside the worktree.
+  if (!folder) return tree.dependencies === '';
   try {
-    const root = join(tree.path, 'node_modules');
+    const root = join(tree.path, folder);
     const removesCache = ['.vite', '.vite-temp'].some((name) => lstatSync(join(root, name), { throwIfNoEntry: false }) !== undefined);
     const current = dependencyManifest(root);
     if (current === tree.dependencies) return true;

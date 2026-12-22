@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { frameworkFor } from '../frameworks/index.ts';
 import { isName } from './worktree.ts';
 import { validateTrigger } from './trigger-policy.ts';
 
@@ -23,8 +24,11 @@ export function triggerFiles(worktree: string, id: string): Map<string, string> 
     }
   }
   walk(root, '');
-  if (!files.has(`repro/${id}/vitest.config.ts`)) throw new Error('Missing trigger vitest.config.ts');
-  validateTrigger(worktree, id, files);
+  const adapter = frameworkFor(worktree);
+  const entry = adapter?.triggerEntry ?? 'vitest.config.ts';
+  if (!files.has(`repro/${id}/${entry}`)) throw new Error(`Missing trigger ${entry}`);
+  if (adapter) adapter.validateTrigger(worktree, id, files);
+  else validateTrigger(worktree, id, files);
   return files;
 }
 

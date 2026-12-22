@@ -3,6 +3,7 @@ import { checkTrigger } from '../proof/check-trigger.ts';
 import type { PhaseCounts } from '../proof/check-trigger.ts';
 import { sameTrigger, triggerFiles } from '../proof/trigger-files.ts';
 import { triggerAllowedModules, triggerConfigKeys, triggerFilesystemModules, triggerTestConfigKeys } from '../proof/trigger-policy.ts';
+import { frameworkFor } from '../frameworks/index.ts';
 import { createWorktree, outsideTriggerChanges, resetWorktree } from '../proof/worktree.ts';
 import type { Worktree } from '../proof/worktree.ts';
 import { attemptTools, diagnosisText, workerSafety } from './work-context.ts';
@@ -11,17 +12,21 @@ import type { WorkContext } from './work-context.ts';
 export type AcceptedTrigger = { verdict: 'accepted'; tree: Worktree; files: Map<string, string>; unfixedOn: PhaseCounts };
 export type StoppedWork = { verdict: 'needs_human' | 'stopped'; reason: string };
 
-function taskText(context: WorkContext, fingerprint: ErrorFingerprint, previous: string) {
-  const { id, diagnosis } = context;
-  const aspect = diagnosis.cause === 'order' ? 'order' : diagnosis.cause === 'time' ? 'clock' : 'timing';
-  return `Make the ${aspect} of this existing intermittent test deterministic, so its existing assertion reports the problem on every run, to confirm the diagnosis. ${workerSafety}
-Only add new files under repro/${id}/; do not edit any existing file, including tests, app code and config.
-Create repro/${id}/vitest.config.ts. Use mergeConfig to extend the project's own Vitest config, with setupFiles for clock or timing changes, a custom sequencer for file order, or a custom runner for order within one file. Preserve the original project root and test discovery.
+const vitestTask = (id: string) => `Create repro/${id}/vitest.config.ts. Use mergeConfig to extend the project's own Vitest config, with setupFiles for clock or timing changes, a custom sequencer for file order, or a custom runner for order within one file. Preserve the original project root and test discovery.
 Allowed setup and config contents:
 - Imports: ${triggerAllowedModules.join(', ')}; relative paths to project src/ files or other files in this repro folder; ${triggerFilesystemModules.join(', ')} only for appending to SCHEDULE_LOG.
 - Config keys: ${triggerConfigKeys.join(', ')}; under test, ${triggerTestConfigKeys.join(', ')}, plus include only when unchanged from the project config. root may only be the project root.
 - No dynamic imports or constructor access. Leave only .ts or .js files in the folder.
-Change behavior only when DETERMINISTIC=on. Append newline-delimited markers to the file named by SCHEDULE_LOG. For overlapping callers, append armed when the first caller is held, paired when the second arrives in time, or deadline when the first is released at the 200 ms limit followed by late if the second arrives afterward. For clock or order, append fired when the scheduled condition actually happens.
+`;
+
+function taskText(context: WorkContext, fingerprint: ErrorFingerprint, previous: string) {
+  const { id, diagnosis } = context;
+  const aspect = diagnosis.cause === 'order' ? 'order' : diagnosis.cause === 'time' ? 'clock' : 'timing';
+  const adapter = frameworkFor(context.target);
+  const runner = adapter ? `${adapter.triggerTask(id)}\n` : vitestTask(id);
+  return `Make the ${aspect} of this existing intermittent test deterministic, so its existing assertion reports the problem on every run, to confirm the diagnosis. ${workerSafety(adapter?.language)}
+Only add new files under repro/${id}/; do not edit any existing file, including tests, app code and config.
+${runner}Change behavior only when DETERMINISTIC=on. Append newline-delimited markers to the file named by SCHEDULE_LOG. For overlapping callers, append armed when the first caller is held, paired when the second arrives in time, or deadline when the first is released at the 200 ms limit followed by late if the second arrives afterward. For clock or order, append fired when the scheduled condition actually happens.
 Run the original named test unchanged: with DETERMINISTIC=on it must fail every time at the same assertion and with the same error type as Scout (${fingerprint.name}); with DETERMINISTIC=off it must still be able to pass. Do not simulate a test failure or write fake markers.
 ${diagnosisText(context)}${previous ? `\nPrevious refusal and counts (data): ${previous}` : ''}`;
 }

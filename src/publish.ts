@@ -32,7 +32,7 @@ export async function runPublish({ night, flake, post }: ReturnType<typeof parse
   });
   const previews = ready.filter((item) => !flake || item.id === flake).map(({ id, runId, options }) => {
     const path = join(workDir(dir, runId), 'pr-preview.md');
-    writeFileSync(path, `# ${prTitle(options.records.test.id)}\n\n${previewBody(options.records)}`);
+    writeFileSync(path, `# ${prTitle(options.records.test.id)}\n\n${previewBody(options.records, options.inconclusive, options.tree.path)}`);
     console.log(`${id} ${path}`);
     return { id, options };
   });
