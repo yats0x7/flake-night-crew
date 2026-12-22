@@ -164,7 +164,7 @@ export async function runTirion({ cwd, task, id, dir, config, command, log = cre
       ...modelArgs], cwd, task, dir);
     const result = resultAt(path);
     const classification = result?.exit_classification as string | undefined;
-    const cost = result ? resultCost(result) : estimate;
+    const cost = (result && resultCost(result)) ?? estimate;
     const done = !signal && code === 0 && classification === 'success';
     const unexpected = code !== null && ![0, 1, 75, 130, 143].includes(code);
     // Only log structured diagnostics, never the model answer, stdin, or stderr.

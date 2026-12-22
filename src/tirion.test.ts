@@ -67,6 +67,12 @@ it('passes the fixed flags, a literal stdin task, the worktree and only the allo
   expect(JSON.parse(readFileSync(join(dir, 'spend.json'), 'utf8')).estimated_usd_micros).toBe(23);
 });
 
+it('counts the estimate when a result has no cost', async () => {
+  const config = workerConfig({ tirionModel: 'test-model', nightSpendCapUsd: 5, tirionCallEstimateUsd: 0.5 });
+  await runTirion({ ...options(`write({exit_classification:'success', final_text:'done'});`), config });
+  expect(JSON.parse(readFileSync(join(dir, 'spend.json'), 'utf8')).estimated_usd_micros).toBe(500_000);
+});
+
 it.each([1, 130, 143, 2, 3, 99])('classifies exit %s', async (code) => {
   const expected = [1, 130, 143].includes(code) ? 'failed' : 'stop';
   expect(await runTirion(options(`write({exit_classification:'incomplete'}); process.exit(${code});`)))

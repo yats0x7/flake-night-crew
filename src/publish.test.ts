@@ -60,6 +60,9 @@ describe('open-pr', () => {
       .toEqual([{ id, url: 'https://github.com/o/r/pull/1', gate: 'passed' }]);
     expect(publish).toHaveBeenCalledOnce();
     expect(publish.mock.calls[0][0]).toMatchObject({ paths: ['src/shop.ts'], records: { before: { failures: 9, total: 100 } } });
+    await expect(runPublish({ night: 'n1', flake: id, post: true }, root, publish)).rejects.toThrow('No unpublished');
+    expect(publish).toHaveBeenCalledOnce();
+    expect(JSON.parse(readFileSync(join(root, 'n1', 'queue.json'), 'utf8'))[0].outcome.url).toBe('https://github.com/o/r/pull/1');
   });
 
   it('skips fixes that were not proved, were already posted, or lack records', async () => {

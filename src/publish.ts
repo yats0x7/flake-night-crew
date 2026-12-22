@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { flakeId, previewBody, prTitle, publishProvedFix } from './agents/gatekeeper-pr.ts';
 import { parseReportArgs, resolveReportNight } from './agents/reporter.ts';
+import { readJson, writeJson } from './files.ts';
 import { createNightLog } from './log.ts';
-import { readQueue } from './queue.ts';
+import { readQueue, saveQueue } from './queue.ts';
 import { savedPublication, workDir } from './work-flake.ts';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -23,7 +24,8 @@ export async function runPublish({ night, flake, post }: ReturnType<typeof parse
   publish = publishProvedFix) {
   const dir = resolveReportNight(root, night);
   const log = createNightLog(dir);
-  const ready = readQueue(dir).flatMap((entry) => {
+  const queue = readQueue(dir);
+  const ready = queue.flatMap((entry) => {
     const options = entry.runId && entry.status === 'proved' && !entry.outcome?.url
       ? savedPublication(dir, entry.runId, entry.testId, log) : undefined;
     return options ? [{ id: flakeId(entry.testId), runId: entry.runId!, options }] : [];
@@ -37,6 +39,14 @@ export async function runPublish({ night, flake, post }: ReturnType<typeof parse
   if (flake && !previews.length) throw new Error(`No unpublished proved fix ${flake} in this night`);
   if (!post) return previews.map(({ id }) => ({ id }));
   const { url, gate } = await publish(previews[0].options);
+  // Record the link so a second --post can't open a duplicate PR.
+  const { runId } = ready.find((item) => item.id === previews[0].id)!;
+  const entry = queue.find((item) => item.runId === runId)!;
+  entry.outcome = { ...entry.outcome, verdict: 'proved', url };
+  saveQueue(dir, queue);
+  const statePath = join(workDir(dir, runId), 'state.json');
+  const state = readJson<{ outcome?: object }>(statePath);
+  if (state) writeJson(statePath, { ...state, outcome: { ...state.outcome, verdict: 'proved', url } });
   console.log(`${url} SonarQube ${gate}`);
   return [{ id: previews[0].id, url, gate }];
 }
