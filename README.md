@@ -49,7 +49,17 @@ For each new runner the race from night-shop was rebuilt in a small demo repo an
 | pytest | failed 20/20 | passed 18/20 | passed 20/20 | passed 49/49 |
 | Go | failed 20/20 | passed 7/20 | passed 20/20 | passed 30/30 |
 
-Tirion hasn't run a whole night against Jest, pytest or Go targets yet. Vitest is the one with real nights behind it.
+On Dec 22 each of these demo repos also got its own 7 hour run, with Tirion writing the triggers and fixes. Each repo has three planted flakes.
+
+| Runner | Suite runs | Proved in the run | After a recheck | Spend |
+|---|---|---|---|---|
+| Jest | 14,254 | 3 of 3 | 3 of 3 | $1.00 |
+| pytest | 48,200 | 1 of 3 | 2 of 3 | $0.87 |
+| Go | 62,766 | 0 of 3 | 1 of 3 | $0.82 |
+
+The recheck is separate from the run. Our full suite check had two bugs that threw out good fixes: it counted other known flakes as failures, and on Go it tried to build the crew's own trigger folder. After fixing both (d8a9b2d), the saved pytest coupon fix and Go race fix passed the full suite 5 times out of 5. The other three still need a person.
+
+The laptop lid was closed twice, about 14 minutes in total, so these runs have gaps. The 7 hour Vitest night doesn't. The sleep also made two healthy Jest tests time out once, and the crew took them for flakes. It can't tell a sleeping machine from a flaky test yet.
 
 ## Run it
 
