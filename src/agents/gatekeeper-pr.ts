@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { frameworkFor } from '../frameworks/index.ts';
 import { publicationGit, resolveSystemTool, systemPath } from '../git.ts';
 import type { NightLog } from '../log.ts';
 import type { PhaseCounts } from '../proof/check-trigger.ts';
@@ -22,9 +23,10 @@ const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const line = (text: string) => text.replace(/[\r\n]+/g, ' ').trim();
 const shellQuote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
-function body({ before, unfixedOn, fixedOn, fixedNormal, diagnosis, test }: Records, gate: PublicationGate | 'pending') {
+function body({ before, unfixedOn, fixedOn, fixedNormal, diagnosis, test }: Records, gate: PublicationGate | 'pending', cwd?: string) {
   const cause = [diagnosis.cause, ...diagnosis.evidence.map(line).filter(Boolean)].join('; ');
-  const command = `DETERMINISTIC=on SCHEDULE_LOG="$(mktemp)" node node_modules/vitest/vitest.mjs run ${shellQuote(`./${test.file}`)} --config repro/${flakeId(test.id)}/vitest.config.ts --configLoader=runner --no-cache${test.project ? ` --project ${shellQuote(test.project)}` : ''}`;
+  const adapter = cwd ? frameworkFor(cwd) : undefined;
+  const command = adapter ? adapter.rerun(test, flakeId(test.id)) : `DETERMINISTIC=on SCHEDULE_LOG="$(mktemp)" node node_modules/vitest/vitest.mjs run ${shellQuote(`./${test.file}`)} --config repro/${flakeId(test.id)}/vitest.config.ts --configLoader=runner --no-cache${test.project ? ` --project ${shellQuote(test.project)}` : ''}`;
   const ticks = '`'.repeat(1 + Math.max(0, ...(command.match(/`+/g) ?? []).map((run) => run.length)));
   return `\`\`\`text
 Before:   failed ${before.failures} of ${before.total} normal runs
@@ -39,7 +41,7 @@ A person should review and merge this PR. To rerun the forced proof for the sele
 }
 
 export const prTitle = (testId: string) => `Fix intermittent failure in ${line(testId.slice(testId.indexOf(' > ') + 3))}`;
-export const previewBody = (records: Records, inconclusive = false) => body(records, inconclusive ? inconclusiveGate : 'pending');
+export const previewBody = (records: Records, inconclusive = false, cwd?: string) => body(records, inconclusive ? inconclusiveGate : 'pending', cwd);
 
 // Use the target's origin, not gh's inferred default (which may be an upstream).
 function originRepo(remote: string) {
@@ -137,7 +139,7 @@ export function openDraft({ tree, paths, records, log, inconclusive }: PublishOp
     log('gatekeeper', `pushed ${branch} to origin`);
   }
   if (!url) {
-    url = prUrl(gh(['pr', 'create', '--draft', '--head', branch, '--title', title, '--body-file', '-'], body(records, inconclusive ? inconclusiveGate : 'pending')), repo);
+    url = prUrl(gh(['pr', 'create', '--draft', '--head', branch, '--title', title, '--body-file', '-'], body(records, inconclusive ? inconclusiveGate : 'pending', tree.path)), repo);
     log('gatekeeper', `opened draft PR ${url}`);
   }
 
@@ -161,7 +163,7 @@ export function finishPublication({ tree, records, log }: PublishOptions, { url,
     needsHuman = current.labels?.some(({ name }) => name.toLowerCase() === 'needs-human') ?? false;
   }
   if (gate !== 'passed' && !draft) gh(['pr', 'ready', url, '--undo']);
-  gh(['pr', 'edit', url, '--body-file', '-'], body(records, gate));
+  gh(['pr', 'edit', url, '--body-file', '-'], body(records, gate, tree.path));
   if (gate === 'passed') {
     if (needsHuman) gh(['pr', 'edit', url, '--remove-label', 'needs-human']);
     if (draft) gh(['pr', 'ready', url]);

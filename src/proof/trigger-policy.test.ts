@@ -185,3 +185,12 @@ it('requires the supported file types and a default export', () => {
   write('setup.json', '{}');
   expect(() => triggerFiles(dir, id)).toThrow('only JavaScript or TypeScript');
 });
+
+it.each([
+  ['const key = "constr" + "uctor"; const x = ({} as Record<string, unknown>)[key];', 'computed property access is not allowed'],
+  ['const x = Reflect.ownKeys({});', 'reflection is not allowed'],
+])('rejects %s', (code, message) => {
+  write('trigger.ts', code);
+  write('vitest.config.ts', config('{ test: { setupFiles: ["./repro/test/trigger.ts"] } }'));
+  expect(() => triggerFiles(dir, id)).toThrow(message);
+});

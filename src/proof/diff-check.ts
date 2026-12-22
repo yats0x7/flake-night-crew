@@ -1,7 +1,8 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { git } from '../git.ts';
-import { codePath, diffPolicy, protectedPath, testPath } from './diff-policy.ts';
+import { frameworkFor } from '../frameworks/index.ts';
+import { codePath as vitestCode, diffPolicy as vitestPolicy, protectedPath as vitestProtected, testPath as vitestTest } from './diff-policy.ts';
 import { sameTrigger, triggerFiles } from './trigger-files.ts';
 import { additions as addedPaths, fileHashes, records, trackedFiles } from './integrity.ts';
 import { dependenciesIntact } from './worktree.ts';
@@ -14,6 +15,11 @@ const reproPath = (path: string) => path === 'repro' || path.startsWith('repro/'
 export function checkDiff({ tree, id, trigger, bugIsIn, testFile }: Options): DiffCheck {
   const { path: cwd, commit } = tree;
   const reject = (reason: string): DiffCheck => ({ verdict: 'rejected', reason });
+  const adapter = frameworkFor(cwd);
+  const codePath = adapter?.sourceFile ?? vitestCode;
+  const testPath = adapter?.testFile ?? vitestTest;
+  const protectedPath = (path: string) => vitestProtected(path) || Boolean(adapter?.protectedFile(path));
+  const diffPolicy = adapter?.diffPolicy ?? vitestPolicy;
   if (!dependenciesIntact(tree)) return reject('Fix changed node_modules');
   const { paths: baseline, flagged } = trackedFiles(cwd, commit);
   if (flagged.size) return reject(`Fix changed Git index flags: ${[...flagged].join(', ')}`);
@@ -53,7 +59,7 @@ export function checkDiff({ tree, id, trigger, bugIsIn, testFile }: Options): Di
     if (!codePath(path) && path !== testFile) continue;
     const before = tracked.has(path) ? git(cwd, 'show', `${commit}:${path}`) : '';
     if (!stat && path === testFile) return reject(`Fix deletes the selected test: ${path}`);
-    const reason = diffPolicy(path, before, after);
+    const reason = diffPolicy(path, before, after, cwd);
     if (reason) return reject(`Fix ${reason}: ${path}`);
     const configFile = (!path.includes('/') && /^config\.[^.]+$/.test(path)) || path.startsWith('.github/')
       || /(?:^|\/)[^/]+\.config\.[^.]+$/.test(path);

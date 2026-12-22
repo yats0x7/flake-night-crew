@@ -20,6 +20,12 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Put go where the crew looks for it
+        run: sudo ln -sf "$(command -v go)" /usr/local/bin/go
       - name: Install root dependencies
         run: npm ci
       - name: Install checks dependencies

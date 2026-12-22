@@ -9,6 +9,7 @@ import type { ProcessIdentity } from '../process-state.ts';
 import { childEnv } from '../git.ts';
 import { dependenciesIntact, trialSnapshot } from './worktree.ts';
 import type { Worktree } from './worktree.ts';
+import { frameworkFor } from '../frameworks/index.ts';
 import { readTests, reporter } from '../scout/run-suite.ts';
 import type { SuiteCommand } from '../scout/run-suite.ts';
 
@@ -101,13 +102,17 @@ async function runTrial(options: Options, dir: string, mode: TriggerMode): Promi
     Object.assign(env, { DETERMINISTIC: mode, SCHEDULE_LOG: markersPath });
     args.push('--config', `repro/${trigger}/vitest.config.ts`);
   }
-  const command = options.command ?? { file: process.execPath, args: [join(worktree, 'node_modules/vitest/vitest.mjs')] };
+  const adapter = options.command ? undefined : frameworkFor(worktree);
+  const invocation = adapter?.trial(worktree, test, dir, mode === 'none' ? undefined : { id: trigger, mode, markers: markersPath });
+  if (invocation) Object.assign(env, invocation.env);
+  const command = invocation ? { file: invocation.file, args: [] }
+    : options.command ?? { file: process.execPath, args: [join(worktree, 'node_modules/vitest/vitest.mjs')] };
   // exec output is streamed to per-trial files, not buffered in memory.
-  const { code, reason } = await runProcess(command, args, worktree, dir, env, options.timeoutMs ?? 60_000, options.resumeDir);
+  const { code, reason } = await runProcess(command, invocation?.args ?? args, worktree, dir, env, options.timeoutMs ?? 60_000, options.resumeDir);
   const markers = (readText(markersPath) ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const invalid = (why: string): Trial => ({ outcome: 'invalid', reason: why, markers });
   if (reason || (code !== 0 && code !== 1)) return invalid(reason ?? `unexpected exit (${code})`);
-  const tests = readTests(worktree, reportPath, evidence, code);
+  const tests = adapter ? adapter.read(worktree, dir, code!) : readTests(worktree, reportPath, evidence, code!);
   const result = tests?.find(({ id }) => id === test.id);
   if (!result || (result.status !== 'passed' && result.status !== 'failed')) {
     return invalid('target test missing or not completed in the Scout results');

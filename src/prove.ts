@@ -3,6 +3,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readJson } from './files.ts';
+import { frameworkFor } from './frameworks/index.ts';
 import { git } from './git.ts';
 import { createNightLog } from './log.ts';
 import { acquireNightLock } from './night-state.ts';
@@ -63,8 +64,9 @@ export async function runProof(args: ReturnType<typeof parseProveArgs>, root = p
   if (typeof path !== 'string' || !path || isAbsolute(path)) throw new Error(`No relative repository path configured for ${args.target}`);
   const target = realpathSync(resolve(root, path));
   const source = join(root, 'fixtures', 'triggers', args.trigger);
-  if (!statSync(join(source, 'vitest.config.ts'), { throwIfNoEntry: false })?.isFile()) {
-    throw new Error(`Trigger ${args.trigger} must contain vitest.config.ts`);
+  const entry = frameworkFor(target)?.triggerEntry ?? 'vitest.config.ts';
+  if (!statSync(join(source, entry), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Trigger ${args.trigger} must contain ${entry}`);
   }
   const runs = join(root, 'runs');
   const release = acquireNightLock(runs);

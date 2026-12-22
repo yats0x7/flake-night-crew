@@ -201,6 +201,11 @@ export function validateTrigger(worktree: string, id: string, files: Map<string,
       if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && accessName(node) === 'constructor') {
         refuse(path, 'constructor access is not allowed');
       }
+      // A computed key could spell out constructor or a dunder at run time.
+      if (ts.isElementAccessExpression(node) && !ts.isStringLiteralLike(node.argumentExpression) && !ts.isNumericLiteral(node.argumentExpression)) {
+        refuse(path, 'computed property access is not allowed');
+      }
+      if (ts.isIdentifier(node) && /^(?:Reflect|Proxy)$/.test(node.text)) refuse(path, 'reflection is not allowed');
       if (ts.isIdentifier(node) && /^(?:importActual|importMock)$/.test(node.text)
         && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
         refuse(path, 'dynamic module imports must target project src files');
