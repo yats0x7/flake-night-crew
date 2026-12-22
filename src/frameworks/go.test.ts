@@ -269,7 +269,6 @@ describe.skipIf(!goAvailable())('a real go test run', () => {
     expect(go.read(dir, scratch, code)?.map(({ id, status }) => `${id} ${status}`)).toEqual(expect.arrayContaining([
       'shop/shop_test.go > TestOpen passed', 'shop/shop_test.go > TestTable/first_case passed']));
 
-    // ./... would also build repro/, so the trigger goes in after the suite run, as in a real night.
     mkdirSync(join(dir, 'repro', 't1'), { recursive: true });
     writeFileSync(join(dir, 'repro', 't1', 'trigger_test.go'), `package shop
 
@@ -287,6 +286,11 @@ func init() {
 	now = func() time.Time { fmt.Fprintln(log, "fired"); return time.Unix(0, 0) }
 }
 `);
+    // The full suite runs again with the trigger folder in place, and must still build.
+    const withTrigger = run(go.suite(dir, 42, scratch));
+    expect(withTrigger).toBe(0);
+    expect(go.read(dir, scratch, withTrigger)?.map(({ id }) => id)).toContain('shop/shop_test.go > TestOpen');
+
     const test = selectTest('shop/shop_test.go > TestOpen');
     const markers = join(scratch, 'markers.log');
     expect(() => go.validateTrigger(dir, 't1', files(readFileSync(join(dir, 'repro', 't1', 'trigger_test.go'), 'utf8')))).not.toThrow();

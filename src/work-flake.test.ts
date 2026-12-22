@@ -103,6 +103,24 @@ it('records worker refusals, never publishes a failing full suite, and drains at
   expect(calls).not.toContain('open_draft_pr');
 });
 
+it('ignores another known flake in the full suite, but not a healthy test or the fixed one', async () => {
+  const other = 'test.ts > also flaky';
+  const healthy = 'test.ts > healthy';
+  const results = openResults(dir);
+  results.append({ runId: 'more-1', commit, seed: 3, valid: true, tests: [{ id: other, status: 'failed', error: fingerprint }, { id: healthy, status: 'passed' }] });
+  results.append({ runId: 'more-2', commit, seed: 4, valid: true, tests: [{ id: other, status: 'passed' }, { id: healthy, status: 'passed' }] });
+  const flake = claim();
+  const finish = (failing: string[], runId: string) => {
+    const tools = fakeWork(() => {});
+    tools.runSuite = async (slot) => ({ ...slot, valid: true, tests: failing.map((id) => ({ id, status: 'failed', error: fingerprint })) });
+    return workFlake({ ...options(), flake: { ...flake, runId }, tools, publish: false });
+  };
+  expect(await finish([other], 'run-other')).toEqual({ verdict: 'proved' });
+  for (const [i, failing] of [[healthy], [testId], [other, healthy]].entries()) {
+    expect(await finish(failing, `run-bad-${i}`)).toMatchObject({ verdict: 'needs_human', reason: expect.stringContaining('Full suite failed') });
+  }
+});
+
 it('publishes an inconclusive proof only as a draft and never asks the gate to pass it', async () => {
   const calls: string[] = [];
   const tools = fakeWork((call) => calls.push(call));

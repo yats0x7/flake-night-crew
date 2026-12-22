@@ -63,7 +63,8 @@ export async function workFlake({ flake, dir, target, workRoot, config, model, l
     return s.outcome;
   }
   const runs = openResults(dir).all();
-  const stats = classifyCommit(runs, commit)[testId];
+  const known = classifyCommit(runs, commit);
+  const stats = known[testId];
   const fingerprint = runs.reverse().filter((run) => run.valid && run.commit === commit).flatMap((run) => run.tests)
     .find((test) => test.id === testId && test.status === 'failed' && test.error)?.error;
   if (!fingerprint || stats?.label !== 'flaky') return { verdict: 'needs_human', reason: 'Missing Scout evidence' };
@@ -162,7 +163,11 @@ export async function workFlake({ flake, dir, target, workRoot, config, model, l
         result = await w.runSuite({ runId: `${runId}-full-${attempt}`, commit, seed: flake.batch }, { dir, target: tree.path, command });
         writeJson(path, result);
       }
-      if (!result?.valid || result.tests.some((item) => item.status === 'failed') || !intact()) {
+      const failed = result?.tests.filter((item) => item.status === 'failed').map((item) => item.id) ?? [];
+      // Other flakes Scout already found on this commit can still fail here; that's not this fix's fault.
+      const ignored = failed.filter((id) => id !== testId && known[id]?.label === 'flaky');
+      if (ignored.length) log('gatekeeper', `full suite: ignored known flaky ${ignored.map((id) => JSON.stringify(id)).join(', ')}`);
+      if (!result?.valid || failed.length > ignored.length || !intact()) {
         reject('Full suite failed, was invalid, or changed the proved worktree');
         delete s.proof;
       }

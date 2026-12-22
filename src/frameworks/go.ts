@@ -1,5 +1,7 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { childEnv } from '../git.ts';
 import type { TestSelection } from '../proof/trials.ts';
 import { modulePath, readReport, reportPath } from './go/report.ts';
 import { goBinary, goEnv, runChecker } from './go/toolchain.ts';
@@ -34,6 +36,19 @@ function overlay(cwd: string, test: TestSelection, scratch: string, trigger: Tri
   const file = join(scratch, 'overlay.json');
   writeFileSync(file, JSON.stringify({ Replace: replace }));
   return file;
+}
+
+// A trigger folder only compiles through the overlay, so ./... would fail to build it.
+function suitePackages(cwd: string): string[] {
+  const repro = join(cwd, 'repro');
+  const triggers = existsSync(repro) ? readdirSync(repro).filter((id) => existsSync(join(repro, id, entry))) : [];
+  if (!triggers.length) return ['./...'];
+  const skip = new Set(triggers.map((id) => `${modulePath(cwd)}/repro/${id}`));
+  try {
+    const listed = execFileSync(goBinary(), ['list', '-e', './...'], { cwd, encoding: 'utf8', env: { ...childEnv(), ...goEnv }, stdio: ['ignore', 'pipe', 'ignore'] });
+    const packages = listed.split('\n').filter((path) => path && !skip.has(path));
+    return packages.length ? packages : ['./...'];
+  } catch { return ['./...']; }
 }
 
 function packageNames(root: string): Set<string> {
@@ -124,7 +139,7 @@ export const go: Framework = {
   testFile: (path) => path.endsWith('_test.go') || /(?:^|\/)testdata\//.test(path),
   protectedFile: (path) => /(?:^|\/)(?:go\.mod|go\.sum|go\.work|go\.work\.sum|Makefile|GNUmakefile|\.golangci\.(?:ya?ml|toml|json))$/.test(path)
     || /(?:^|\/)vendor\//.test(path),
-  suite: (_cwd, seed, scratch) => wrapped(scratch, ['test', '-json', '-count=1', `-shuffle=${Math.trunc(seed)}`, './...']),
+  suite: (cwd, seed, scratch) => wrapped(scratch, ['test', '-json', '-count=1', `-shuffle=${Math.trunc(seed)}`, ...suitePackages(cwd)]),
   trial: (cwd, test, scratch, trigger) => wrapped(scratch, ['test', '-json', '-count=1', '-run', runPattern(title(test)),
     ...(trigger ? ['-overlay', overlay(cwd, test, scratch, trigger)] : []), packageArg(packageOf(test))]),
   read: (cwd, scratch, code) => readReport(cwd, reportPath(scratch), code),
