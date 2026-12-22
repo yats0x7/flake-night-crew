@@ -96,8 +96,8 @@ GitHub Actions runs typecheck, tests with coverage, and SonarQube Cloud (CI-base
 
 ## Tools used
 
-- Tirion wrote the crew's code and does the trigger and fix work at night.
+- Tirion wrote the original Vitest crew and does the trigger and fix work at night.
 - Omega runs the Scout and work-flake workflows and handles checkpoints and resume.
 - SonarQube Cloud gates this repo and every PR the crew opens.
 
-Other tools: Claude Code, for planning and review.
+Other tools: Claude Code, for planning, review, the Jest, pytest and Go support, and some later fixes.
