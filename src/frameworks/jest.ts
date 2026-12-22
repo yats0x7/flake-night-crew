@@ -81,7 +81,7 @@ function assertionLine(file: string, stack: string): string {
 }
 
 export function fingerprint(file: string, failure: string): ErrorFingerprint {
-  const at = failure.search(/\n\s+at /);
+  const at = failure.search(/\n[ \t]+at /);
   const head = at === -1 ? failure : failure.slice(0, at);
   const match = /^([A-Za-z_$][\w$]*)(?: \[[^\]\n]+\])?: ([\s\S]*)$/.exec(head);
   return { name: match?.[1] ?? 'Error', message: (match?.[2] ?? head).trim(), assertion: assertionLine(file, failure) };

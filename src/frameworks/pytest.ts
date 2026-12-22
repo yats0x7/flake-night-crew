@@ -150,12 +150,14 @@ export function imports(file: string, text: string): string[] {
   for (const line of text.split('\n')) {
     const plain = /^\s*import\s+([\w., ]+)/.exec(line);
     if (plain) {
-      for (const item of plain[1].split(',')) add(item.trim().split(/\s+as\s+/)[0].split('.'), ['', 'src']);
+      for (const item of plain[1].split(',')) add(item.trim().split(/\s+/)[0].split('.'), ['', 'src']);
       continue;
     }
-    const from = /^\s*from\s+(\.*)([\w.]*)\s+import\s+\(?\s*([\w, ]+)/.exec(line);
+    const from = /^\s*from\s+([\w.]+)\s+import\b(.*)/.exec(line);
     if (!from) continue;
-    const [, dots, module, names] = from;
+    const dots = /^\.*/.exec(from[1])![0];
+    const module = from[1].slice(dots.length);
+    const names = from[2].split(/[)#]/)[0].replace('(', '');
     let roots = ['', 'src'];
     if (dots) {
       let base = posix.dirname(file);
@@ -165,7 +167,7 @@ export function imports(file: string, text: string): string[] {
     const parts = module ? module.split('.') : [];
     if (parts.length) add(parts, roots);
     for (const name of names.split(',')) {
-      const bare = name.trim().split(/\s+as\s+/)[0];
+      const bare = name.trim().split(/\s+/)[0];
       if (bare) add([...parts, bare], roots);
     }
   }

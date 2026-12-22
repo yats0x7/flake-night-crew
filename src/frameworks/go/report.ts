@@ -11,8 +11,8 @@ type PackageRecord = { final?: string; output: string[]; tests: Map<string, Test
 
 export function modulePath(dir: string): string | undefined {
   try {
-    const match = /^\s*module\s+"?([^"\s]+)"?\s*$/m.exec(readFileSync(join(dir, 'go.mod'), 'utf8'));
-    return match?.[1];
+    const line = readFileSync(join(dir, 'go.mod'), 'utf8').split('\n').map((text) => text.trim()).find((text) => /^module\s/.test(text));
+    return line?.split(/\s+/)[1]?.replaceAll('"', '');
   } catch { return undefined; }
 }
 
@@ -27,7 +27,7 @@ const testFuncs = /^func\s+((?:Test|Example|Benchmark|Fuzz)\w*)\s*\(/gm;
 // Maps each top level test function in a package dir to the _test.go file declaring it.
 function declarations(root: string, dir: string): Map<string, string> {
   const found = new Map<string, string>();
-  for (const name of readdirSync(join(root, dir)).sort()) {
+  for (const name of readdirSync(join(root, dir)).sort((a, b) => a.localeCompare(b))) {
     if (!name.endsWith('_test.go')) continue;
     const file = dir ? `${dir}/${name}` : name;
     for (const [, func] of readFileSync(join(root, file), 'utf8').matchAll(testFuncs)) if (!found.has(func)) found.set(func, file);
@@ -47,7 +47,9 @@ function fingerprint(root: string, dir: string, record: TestRecord): ErrorFinger
   const lines = record.output.map(({ text }) => text);
   const panic = lines.find((text) => text.startsWith('panic: '));
   if (panic) {
-    const message = panic.slice('panic: '.length).replace(/\s*\[recovered[^\]]*\]\s*$/, '').trim();
+    const raised = panic.slice('panic: '.length).trim();
+    const recovered = raised.endsWith(']') ? raised.lastIndexOf('[recovered') : -1;
+    const message = recovered === -1 ? raised : raised.slice(0, recovered).trim();
     let assertion = '';
     for (const text of lines) {
       const frame = /^\t(\/.+\.go):(\d+)(?: \+0x[0-9a-f]+)?$/.exec(text.trimEnd());

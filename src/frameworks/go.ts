@@ -27,7 +27,7 @@ function overlay(cwd: string, test: TestSelection, scratch: string, trigger: Tri
   const root = realpathSync(cwd);
   const folder = join(root, 'repro', trigger.id);
   const replace: Record<string, string> = {};
-  for (const name of readdirSync(folder).sort()) {
+  for (const name of readdirSync(folder).sort((a, b) => a.localeCompare(b))) {
     const path = join(folder, name);
     if (name.endsWith('_test.go') && lstatSync(path).isFile()) replace[join(root, packageOf(test), overlayName(name))] = path;
   }
