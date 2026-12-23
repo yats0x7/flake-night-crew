@@ -59,7 +59,7 @@ On Dec 22 each of these demo repos also got its own 7 hour run, with Tirion writ
 
 The recheck is separate from the run. Our full suite check had two bugs that threw out good fixes: it counted other known flakes as failures, and on Go it tried to build the crew's own trigger folder. After fixing both (d8a9b2d), the saved pytest coupon fix and Go race fix passed the full suite 5 times out of 5. The other three still need a person.
 
-The laptop lid was closed twice, about 14 minutes in total, so these runs have gaps. The 7 hour Vitest night doesn't. The sleep also made two healthy Jest tests time out once, and the crew took them for flakes. It can't tell a sleeping machine from a flaky test yet.
+The laptop lid was closed twice, about 14 minutes in total, so these runs have gaps. The 7 hour Vitest night doesn't. The sleep also made two healthy Jest tests time out once, and the crew took them for flakes. Scout now throws out any run where the machine went to sleep.
 
 ## Run it
 

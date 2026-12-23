@@ -103,17 +103,27 @@ export async function runSuite(slot: Slot, options: RunSuiteOptions): Promise<Ru
     let timedOut = false;
     try {
       if (child.pid) writeJson(join(scratch, 'child.json'), { pid: child.pid });
+      let lastTick = Date.now();
+      let sleepDetected = false;
+      const checkSleep = () => {
+        const now = Date.now();
+        if (now - lastTick > 5_000) sleepDetected = true;
+        lastTick = now;
+      };
       const timer = setTimeout(() => {
         timedOut = true;
         if (child.pid) killGroup(child.pid);
       }, options.timeoutMs ?? 120_000);
+      const sleepTimer = setInterval(checkSleep, 1_000);
       try {
         const code = await closed;
-        if (launchError || timedOut || (code !== 0 && code !== 1)) return invalid;
+        checkSleep();
+        if (launchError || timedOut || sleepDetected || (code !== 0 && code !== 1)) return invalid;
         const tests = adapter ? adapter.read(target, scratch, code) : readTests(target, output, evidence, code);
         return tests ? { ...slot, valid: true, tests } : invalid;
       } finally {
         clearTimeout(timer);
+        clearInterval(sleepTimer);
       }
     } finally {
       if (child.pid && !timedOut) killGroup(child.pid);

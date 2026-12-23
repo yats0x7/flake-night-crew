@@ -55,6 +55,23 @@ it.each(['timeout', 'signal', 'crash', 'missing', 'empty', 'skipped', 'malformed
   },
 );
 
+it.each(['tick', 'exit'])('rejects a run with a sleep gap detected on %s', async (when) => {
+  vi.useFakeTimers({ now: 0, toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    const run = runFake(dir, 'pass');
+    vi.setSystemTime(5_001);
+    if (when === 'tick') {
+      vi.advanceTimersByTime(1_000);
+      // Leave no gap for the exit check so only the interval can invalidate the run.
+      vi.setSystemTime(0);
+    }
+    expect(await run).toEqual({ ...slot, valid: false, tests: [] });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('rejects a command that cannot be launched', async () => {
   expect(await runSuite(slot, { dir, target: dir, command: { file: join(dir, 'no-such-file'), args: [] } }))
     .toEqual({ ...slot, valid: false, tests: [] });
