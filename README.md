@@ -11,7 +11,7 @@ Built for the WeMakeDevs Night Shift hackathon with Tirion (Sonar's coding agent
 1. **Scout** runs the target's suite in batches of 10 with shuffled order and a saved seed. A test that both passes and fails on the same commit is flaky. A test that always fails is broken, and the crew leaves those alone.
 2. **Detective** reads the failing test and the code it hits and says what kind of flake it is (time, order, race) and whether the bug is in the test or the app. Read-only. The worktree is checked for changes afterwards.
 3. **Reproducer** asks Tirion for a small trigger in `repro/<id>/`, a setup file or Vitest config that pins the one condition while the original test runs unchanged. The crew checks it, not Tirion: the trigger on has to fail 20 of 20 with the same assertion Scout saw, and off has to pass at least once. Triggers that edit the app, the test or `node_modules`, read answers, or just throw get refused.
-4. **Fixer** asks Tirion for the real fix. The crew checks the diff (no touching tests, triggers or config), then reruns: 20 of 20 with the trigger on, plus enough normal runs that the old failure rate would have shown up (at least 30).
+4. **Fixer** asks Tirion for the real fix. The crew checks the diff (no skipped or deleted tests, dropped asserts, retries, sleeps or longer timeouts, and no edits to the trigger or CI and Sonar config), then reruns: 20 of 20 with the trigger on, plus enough normal runs that the old failure rate would have shown up (at least 30).
 5. **Gatekeeper** opens a draft PR with the proof block at the top and waits for SonarQube Cloud on that PR. Gate passes, the PR goes ready for review. Gate fails or times out, it stays a draft with `needs-human`. Merging is always a person's job.
 6. **Reporter** writes `runs/<night-id>/report.md` from the saved records. The model only writes sentences. Every number in the report is checked against the files.
 
@@ -97,6 +97,7 @@ To check one test by hand: `npm run work -- --target night-shop --test '<Scout t
 - The Go trigger rules work on syntax only, and Go retry detection is by name (`Retry*`, `Eventually*`).
 - pytest plugins installed in the target's venv still load during runs.
 - The spend cap can go over by one Tirion call.
+- The full suite check ignores tests Scout already knows are flaky, so a fix that breaks one of those for good would get through. Each one it ignores is in `night.log`.
 - A trigger could in theory find the answer key by walking up from the work folder with relative paths. The key isn't in the target repo, but it's on the same disk.
 - The OpenAI filter flags tasks worded around "forcing" failures, so the trigger switch is called `DETERMINISTIC=on`/`off` and the task text stays plain.
 
